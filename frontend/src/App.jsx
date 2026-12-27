@@ -38,19 +38,19 @@ const OPERATIONS = [
   {
     id: 'explain',
     label: 'Explain Code',
-    description: 'Break down structure, logic, and quality suggestions',
+    description: 'Walk through how it works and get cleanup ideas',
     endpoint: '/api/ai/explain',
   },
   {
     id: 'generate-tests',
     label: 'Generate Tests',
-    description: 'Create unit test stubs and edge-case templates',
+    description: 'Draft unit tests and edge cases for your functions',
     endpoint: '/api/ai/generate-tests',
   },
   {
     id: 'debug',
     label: 'Find Bugs',
-    description: 'Detect syntax errors, pitfalls, and anti-patterns',
+    description: 'Spot syntax errors, common mistakes, and risky patterns',
     endpoint: '/api/ai/debug',
   },
 ];
@@ -82,7 +82,7 @@ function App() {
 
   const handleAnalyze = async () => {
     if (!code.trim()) {
-      setError('Please paste or load a code snippet before running DevFabric.');
+      setError('Paste some code or load a sample first.');
       return;
     }
 
@@ -120,7 +120,7 @@ function App() {
             ? data.detail
             : Array.isArray(data.detail)
               ? data.detail.map((d) => d.msg).join('; ')
-              : `Request failed with status ${res.status}`;
+              : `Something went wrong (status ${res.status}).`;
         throw new Error(detail);
       }
 
@@ -129,7 +129,7 @@ function App() {
     } catch (err) {
       setError(
         err.message ||
-          'Unable to reach the DevFabric API. Make sure the backend server is running.'
+          "Couldn't reach the DevFabric server. Check that the backend is running."
       );
     } finally {
       setLoading(false);
@@ -155,29 +155,28 @@ function App() {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch {
-      setError('Could not copy output to clipboard in this browser context.');
+      setError("Couldn't copy to your clipboard. Try selecting the text manually.");
     }
   };
 
   const providerLabel =
     response?.metadata?.provider === 'openai-compatible'
-      ? `LLM: ${response.metadata.model || 'OpenAI-compatible'}`
-      : 'Local Static Analyzer';
+      ? `Model: ${response.metadata.model || 'OpenAI-compatible'}`
+      : 'Local analyzer';
 
   return (
     <div className="app">
       <header className="hero" id="top">
         <h1>DevFabric</h1>
         <p className="subtitle">
-          Open-source AI-powered Developer Experience Platform for code understanding,
-          debugging, automated test generation, and code quality checks.
+          Paste a snippet to see how it works, catch bugs early, or draft unit tests.
         </p>
       </header>
 
       <main className="container">
         <section className="card" id="operations">
           <div className="card-header">
-            <h2>1. Choose Operation</h2>
+            <h2>1. What do you want to do?</h2>
           </div>
           <div className="op-grid" role="radiogroup" aria-label="Analysis operation">
             {OPERATIONS.map((op) => (
@@ -197,7 +196,7 @@ function App() {
 
         <section className="card">
           <div className="card-header">
-            <h2>2. Source Code</h2>
+            <h2>2. Add your code</h2>
             <div className="controls">
               <select
                 aria-label="Programming language"
@@ -209,7 +208,7 @@ function App() {
                 <option value="typescript">TypeScript</option>
               </select>
               <button type="button" className="btn-secondary" onClick={handleLoadSample}>
-                Load Sample
+                Load sample
               </button>
             </div>
           </div>
@@ -218,20 +217,20 @@ function App() {
             aria-label="Code to analyze"
             value={code}
             onChange={(e) => setCode(e.target.value)}
-            placeholder="Paste your source code here..."
+            placeholder="Paste your code here..."
             rows={12}
             spellCheck={false}
           />
 
           {operation !== 'generate-tests' && (
             <div className="context-row">
-              <label htmlFor="context-input">Optional context</label>
+              <label htmlFor="context-input">Extra context (optional)</label>
               <input
                 id="context-input"
                 type="text"
                 value={context}
                 onChange={(e) => setContext(e.target.value)}
-                placeholder="e.g., FastAPI route handler, homework helper, performance review..."
+                placeholder="e.g., FastAPI endpoint, looking for edge cases, or performance review..."
               />
             </div>
           )}
@@ -243,7 +242,7 @@ function App() {
               onClick={handleAnalyze}
               disabled={loading}
             >
-              {loading ? 'Analyzing...' : `Run ${selectedOp.label}`}
+              {loading ? 'Working on it...' : selectedOp.label}
             </button>
           </div>
         </section>
@@ -262,7 +261,7 @@ function App() {
                 <span className="provider-badge">{providerLabel}</span>
               </div>
               <button type="button" className="btn-secondary" onClick={handleCopy}>
-                {copied ? 'Copied!' : 'Copy Output'}
+                {copied ? 'Copied!' : 'Copy'}
               </button>
             </div>
 
@@ -271,7 +270,7 @@ function App() {
                 <pre className="output-block">{response.analysis}</pre>
                 {Array.isArray(response.suggestions) && response.suggestions.length > 0 && (
                   <div className="suggestions">
-                    <h3>Code Quality Suggestions</h3>
+                    <h3>Ways to improve it</h3>
                     <ul>
                       {response.suggestions.map((suggestion, index) => (
                         <li key={index}>{suggestion}</li>
@@ -285,8 +284,8 @@ function App() {
             {resultType === 'generate-tests' && (
               <>
                 <p className="result-meta">
-                  Generated <strong>{response.count}</strong> {response.framework} test block(s)
-                  for {response.language}.
+                  Generated <strong>{response.count}</strong> {response.framework}{' '}
+                  {response.count === 1 ? 'test' : 'tests'} for {response.language}.
                 </p>
                 {(response.tests || []).map((testCode, index) => (
                   <pre className="output-block" key={index}>
@@ -300,7 +299,7 @@ function App() {
               <>
                 {response.count === 0 ? (
                   <div className="alert-success">
-                    No obvious static bugs or anti-patterns detected.
+                    Looks clean — no obvious bugs or issues found.
                   </div>
                 ) : (
                   <div className="issue-list">
@@ -361,7 +360,7 @@ function App() {
                     target="_blank"
                     rel="noopener noreferrer"
                   >
-                    GitHub repository
+                    GitHub
                   </a>
                 </li>
                 <li>
@@ -370,7 +369,7 @@ function App() {
                     target="_blank"
                     rel="noopener noreferrer"
                   >
-                    Contributing
+                    Contribute
                   </a>
                 </li>
                 <li>
@@ -390,12 +389,12 @@ function App() {
               <ul>
                 <li>
                   <a href="/docs" target="_blank" rel="noopener noreferrer">
-                    API documentation
+                    API docs
                   </a>
                 </li>
                 <li>
                   <a href="/api/health" target="_blank" rel="noopener noreferrer">
-                    API health
+                    API status
                   </a>
                 </li>
               </ul>

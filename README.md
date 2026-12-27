@@ -28,6 +28,24 @@ DevFabric brings code explanation, potential bug detection, and test generation 
 
 The built-in analyzer uses local code inspection and heuristics. An optional OpenAI-compatible provider can be configured for LLM responses.
 
+## Why DevFabric?
+
+Many AI developer tools require paid subscriptions, mandatory cloud accounts, or third-party API keys before you can even run your first analysis. DevFabric is designed to give developers an immediate, transparent, and self-hostable alternative:
+
+- **Works without an API key:** Run code explanations, potential bug detection, and test-snippet generation out of the box using the built-in local heuristic analyzer—no paid subscription or LLM key required.
+- **Local-first & privacy-friendly:** By default, analysis runs locally on your own backend, keeping your code off external servers unless you explicitly opt in to an external LLM provider.
+- **Optional, vendor-neutral AI:** Need LLM-backed responses? Configure any OpenAI-compatible endpoint (`OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_MODEL`) on the backend without being locked into a single vendor.
+- **Unified multi-tool workspace:** Combines **Explain Code**, **Find Bugs**, and **Generate Tests** for Python, JavaScript, and TypeScript in one clean dashboard instead of splitting workflows across separate tools.
+- **Open-source & easy to self-host:** Licensed under the [MIT License](LICENSE) with a lightweight FastAPI + React stack (`python dev.py --run` locally or one-click import with [`vercel.json`](vercel.json)), so you can inspect, customize, and extend every part of the platform.
+
+| Feature | DevFabric | Typical Cloud-Only AI Tools |
+| --- | --- | --- |
+| **Works without an API key** | Yes (built-in local analyzer) | Usually no |
+| **Local / private by default** | Yes (code stays local unless LLM is configured) | No (code sent to external servers) |
+| **Provider flexibility** | Any OpenAI-compatible API (optional) | Often locked to one vendor |
+| **Open-source & self-hostable** | Yes (MIT License) | Often proprietary or hosted-only |
+| **Setup complexity** | Single command (`python dev.py --run`) | Account, billing, and key setup |
+
 ## What DevFabric aims to do
 
 - Help developers understand unfamiliar code and its structure.

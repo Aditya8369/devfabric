@@ -420,6 +420,71 @@ input:focus {
   text-align: center;
 }
 
+/* Pull-to-refresh (mobile results section) */
+.ptr-container {
+  position: relative;
+  overscroll-behavior-y: contain;
+}
+
+.ptr-indicator {
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: height 0.25s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.2s ease;
+}
+
+.ptr-dragging .ptr-indicator {
+  transition: none;
+}
+
+.ptr-indicator-content {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--accent);
+  font-size: 0.85rem;
+  font-weight: 500;
+  padding: 6px 0;
+}
+
+.ptr-arrow {
+  transition: transform 0.2s ease;
+}
+
+.ptr-arrow-ready {
+  transform: rotate(180deg);
+}
+
+.ptr-spinner {
+  width: 16px;
+  height: 16px;
+  border: 2px solid rgba(88, 166, 255, 0.25);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: ptr-spin 0.75s linear infinite;
+}
+
+@keyframes ptr-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.ptr-mobile-hint {
+  display: none;
+  text-align: center;
+  font-size: 0.76rem;
+  color: var(--muted);
+  margin-bottom: 10px;
+  opacity: 0.75;
+}
+
+.ptr-dragging .ptr-mobile-hint,
+.ptr-refreshing .ptr-mobile-hint {
+  display: none;
+}
+
 @media (max-width: 720px) {
   .op-grid {
     grid-template-columns: 1fr;
@@ -427,6 +492,10 @@ input:focus {
 
   .hero h1 {
     font-size: 2rem;
+  }
+
+  .ptr-mobile-hint {
+    display: block;
   }
 }
 

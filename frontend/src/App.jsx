@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import './App.css';
+import PullToRefresh from './components/PullToRefresh';
 
 const SAMPLE_SNIPPETS = {
   python: `def fetch_user_scores(users=[]):
@@ -64,6 +65,7 @@ function App() {
   const [resultType, setResultType] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [copied, setCopied] = useState(false);
 
   const selectedOp = OPERATIONS.find((op) => op.id === operation) || OPERATIONS[0];
@@ -80,15 +82,19 @@ function App() {
     setError('');
   };
 
-  const handleAnalyze = async () => {
+  const handleAnalyze = async ({ preserveResponse = false } = {}) => {
     if (!code.trim()) {
       setError('Please paste or load a code snippet before running DevFabric.');
       return;
     }
 
-    setLoading(true);
+    if (preserveResponse) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+      setResponse(null);
+    }
     setError('');
-    setResponse(null);
     setCopied(false);
 
     const payload =
@@ -132,7 +138,11 @@ function App() {
           'Unable to reach the DevFabric API. Make sure the backend server is running.'
       );
     } finally {
-      setLoading(false);
+      if (preserveResponse) {
+        setRefreshing(false);
+      } else {
+        setLoading(false);
+      }
     }
   };
 
@@ -240,10 +250,10 @@ function App() {
             <button
               type="button"
               className="btn-primary"
-              onClick={handleAnalyze}
-              disabled={loading}
+              onClick={() => handleAnalyze()}
+              disabled={loading || refreshing}
             >
-              {loading ? 'Analyzing...' : `Run ${selectedOp.label}`}
+              {loading ? 'Analyzing...' : refreshing ? 'Refreshing...' : `Run ${selectedOp.label}`}
             </button>
           </div>
         </section>
@@ -256,70 +266,76 @@ function App() {
 
         {response && (
           <section className="card response" aria-live="polite">
-            <div className="card-header">
-              <div className="response-title">
-                <h2>Result</h2>
-                <span className="provider-badge">{providerLabel}</span>
+            <PullToRefresh
+              onRefresh={() => handleAnalyze({ preserveResponse: true })}
+              refreshing={refreshing}
+              disabled={loading}
+            >
+              <div className="card-header">
+                <div className="response-title">
+                  <h2>Result</h2>
+                  <span className="provider-badge">{providerLabel}</span>
+                </div>
+                <button type="button" className="btn-secondary" onClick={handleCopy}>
+                  {copied ? 'Copied!' : 'Copy Output'}
+                </button>
               </div>
-              <button type="button" className="btn-secondary" onClick={handleCopy}>
-                {copied ? 'Copied!' : 'Copy Output'}
-              </button>
-            </div>
 
-            {resultType === 'explain' && (
-              <>
-                <pre className="output-block">{response.analysis}</pre>
-                {Array.isArray(response.suggestions) && response.suggestions.length > 0 && (
-                  <div className="suggestions">
-                    <h3>Code Quality Suggestions</h3>
-                    <ul>
-                      {response.suggestions.map((suggestion, index) => (
-                        <li key={index}>{suggestion}</li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-              </>
-            )}
+              {resultType === 'explain' && (
+                <>
+                  <pre className="output-block">{response.analysis}</pre>
+                  {Array.isArray(response.suggestions) && response.suggestions.length > 0 && (
+                    <div className="suggestions">
+                      <h3>Code Quality Suggestions</h3>
+                      <ul>
+                        {response.suggestions.map((suggestion, index) => (
+                          <li key={index}>{suggestion}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </>
+              )}
 
-            {resultType === 'generate-tests' && (
-              <>
-                <p className="result-meta">
-                  Generated <strong>{response.count}</strong> {response.framework} test block(s)
-                  for {response.language}.
-                </p>
-                {(response.tests || []).map((testCode, index) => (
-                  <pre className="output-block" key={index}>
-                    {testCode}
-                  </pre>
-                ))}
-              </>
-            )}
+              {resultType === 'generate-tests' && (
+                <>
+                  <p className="result-meta">
+                    Generated <strong>{response.count}</strong> {response.framework} test block(s)
+                    for {response.language}.
+                  </p>
+                  {(response.tests || []).map((testCode, index) => (
+                    <pre className="output-block" key={index}>
+                      {testCode}
+                    </pre>
+                  ))}
+                </>
+              )}
 
-            {resultType === 'debug' && (
-              <>
-                {response.count === 0 ? (
-                  <div className="alert-success">
-                    No obvious static bugs or anti-patterns detected.
-                  </div>
-                ) : (
-                  <div className="issue-list">
-                    {(response.details || []).map((item, index) => (
-                      <div className={`issue-item severity-${item.severity}`} key={index}>
-                        <div className="issue-meta">
-                          <span className="severity-pill">{item.severity.toUpperCase()}</span>
-                          {item.line && <span className="line-pill">Line {item.line}</span>}
+              {resultType === 'debug' && (
+                <>
+                  {response.count === 0 ? (
+                    <div className="alert-success">
+                      No obvious static bugs or anti-patterns detected.
+                    </div>
+                  ) : (
+                    <div className="issue-list">
+                      {(response.details || []).map((item, index) => (
+                        <div className={`issue-item severity-${item.severity}`} key={index}>
+                          <div className="issue-meta">
+                            <span className="severity-pill">{item.severity.toUpperCase()}</span>
+                            {item.line && <span className="line-pill">Line {item.line}</span>}
+                          </div>
+                          <p className="issue-message">{item.message}</p>
+                          {item.suggestion && (
+                            <p className="issue-suggestion">Fix: {item.suggestion}</p>
+                          )}
                         </div>
-                        <p className="issue-message">{item.message}</p>
-                        {item.suggestion && (
-                          <p className="issue-suggestion">Fix: {item.suggestion}</p>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </>
-            )}
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+            </PullToRefresh>
           </section>
         )}
       </main>

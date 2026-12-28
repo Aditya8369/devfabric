@@ -162,6 +162,8 @@ Do not commit `.env` files or credentials.
 
 The repository includes a Vercel configuration in [`vercel.json`](vercel.json) for the frontend and backend services. Deployment requires importing the repository into Vercel and configuring any environment variables you need. LLM credentials are optional.
 
+The frontend publishes `sitemap.xml` and `robots.txt` at the site root. The sitemap lists the canonical public home page at `https://devfabric.vercel.app/`; the API and API documentation are excluded from crawler discovery because they are not public search landing pages. If the canonical deployment domain changes, update both files together. Robots directives are crawler guidance, not access controls.
+
 ## Project layout
 
 ```text

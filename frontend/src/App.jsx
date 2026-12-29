@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import './App.css';
+import MobileNavigation from './MobileNavigation';
 
 const SAMPLE_SNIPPETS = {
   python: `def fetch_user_scores(users=[]):
@@ -166,7 +167,8 @@ function App() {
 
   return (
     <div className="app">
-      <header className="hero" id="top">
+      <MobileNavigation />
+      <header className="hero" id="top" tabIndex={-1}>
         <h1>DevFabric</h1>
         <p className="subtitle">
           Open-source AI-powered Developer Experience Platform for code understanding,
@@ -175,7 +177,7 @@ function App() {
       </header>
 
       <main className="container">
-        <section className="card" id="operations">
+        <section className="card" id="operations" tabIndex={-1}>
           <div className="card-header">
             <h2>1. Choose Operation</h2>
           </div>
@@ -195,7 +197,7 @@ function App() {
           </div>
         </section>
 
-        <section className="card">
+        <section className="card" id="source-code" tabIndex={-1}>
           <div className="card-header">
             <h2>2. Source Code</h2>
             <div className="controls">
@@ -324,7 +326,7 @@ function App() {
         )}
       </main>
 
-      <footer className="footer">
+      <footer className="footer" id="footer" tabIndex={-1}>
         <div className="footer-inner">
           <div className="footer-brand">
             <a className="footer-logo" href="#top">

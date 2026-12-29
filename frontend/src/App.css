@@ -442,3 +442,40 @@ input:focus {
     text-align: center;
   }
 }
+
+/* Keep keyboard focus visible on every interactive control. */
+:where(button, a, input, select, textarea):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Give standalone controls a comfortable target on narrow or touch screens. */
+@media (max-width: 720px), (pointer: coarse) {
+  button,
+  select,
+  input:not([type="hidden"]),
+  textarea,
+  .footer a {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  button,
+  select,
+  .footer a {
+    touch-action: manipulation;
+  }
+
+  .footer a {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .controls {
+    flex-wrap: wrap;
+  }
+
+  .card-header .controls {
+    max-width: 100%;
+  }
+}

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import './App.css';
 
 const SAMPLE_SNIPPETS = {
@@ -15,23 +15,7 @@ const SAMPLE_SNIPPETS = {
         except:
             pass
     return results`,
-  javascript: `function filterActiveUsers(users) {
-  if (users == null) {
-    console.log("No users provided");
-    return [];
-  }
-  return users.filter((u) => u.active == true);
-}`,
-  typescript: `interface Task {
-  id: number;
-  title: string;
-  done: boolean;
-}
 
-export function getPendingTasks(tasks: Task[]): Task[] {
-  console.log("Filtering pending tasks:", tasks.length);
-  return tasks.filter((task) => !task.done);
-}`,
 };
 
 const OPERATIONS = [
@@ -65,19 +49,32 @@ function App() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
+  const sampleRequest = useRef(0);
 
   const selectedOp = OPERATIONS.find((op) => op.id === operation) || OPERATIONS[0];
 
   const handleLanguageChange = (e) => {
+    sampleRequest.current += 1;
     const nextLang = e.target.value;
     setLanguage(nextLang);
     setResponse(null);
     setError('');
   };
 
-  const handleLoadSample = () => {
-    setCode(SAMPLE_SNIPPETS[language] || SAMPLE_SNIPPETS.python);
+  const handleLoadSample = async () => {
+    const request = ++sampleRequest.current;
     setError('');
+    if (language === 'python') {
+      setCode(SAMPLE_SNIPPETS.python);
+      return;
+    }
+    try {
+      // Webpack prefetches this optional chunk after the main bundle loads.
+      const { OPTIONAL_SAMPLES } = await import(/* webpackPrefetch: true */ './optionalSamples');
+      if (request === sampleRequest.current) setCode(OPTIONAL_SAMPLES[language] || SAMPLE_SNIPPETS.python);
+    } catch {
+      if (request === sampleRequest.current) setError('Could not load the sample. Please try again.');
+    }
   };
 
   const handleAnalyze = async () => {

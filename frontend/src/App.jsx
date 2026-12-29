@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import './App.css';
+import { createResponseCache, responseCacheKey } from './responseCache';
 
 const SAMPLE_SNIPPETS = {
   python: `def fetch_user_scores(users=[]):
@@ -56,6 +57,7 @@ const OPERATIONS = [
 ];
 
 function App() {
+  const [responseCache] = useState(() => createResponseCache());
   const [code, setCode] = useState(SAMPLE_SNIPPETS.python);
   const [language, setLanguage] = useState('python');
   const [operation, setOperation] = useState('explain');
@@ -105,25 +107,37 @@ function App() {
             language,
           };
 
+    const cacheKey = responseCacheKey(selectedOp.endpoint, payload);
     try {
+      const cached = responseCache.get(cacheKey);
+      if (cached !== undefined) {
+        setResultType(operation);
+        setResponse(cached);
+        return;
+      }
+
       const res = await fetch(selectedOp.endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
 
-      const data = await res.json().catch(() => ({}));
+      const data = await res.json().catch(() => null);
 
       if (!res.ok) {
         const detail =
-          typeof data.detail === 'string'
+          typeof data?.detail === 'string'
             ? data.detail
-            : Array.isArray(data.detail)
+            : Array.isArray(data?.detail)
               ? data.detail.map((d) => d.msg).join('; ')
               : `Request failed with status ${res.status}`;
         throw new Error(detail);
       }
 
+      if (!data || typeof data !== 'object') {
+        throw new Error('The API returned an invalid response.');
+      }
+      responseCache.set(cacheKey, data);
       setResultType(operation);
       setResponse(data);
     } catch (err) {

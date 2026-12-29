@@ -175,29 +175,33 @@ function App() {
       </header>
 
       <main className="container">
-        <section className="card" id="operations">
+        <section className="card" id="operations" aria-labelledby="operations-heading">
           <div className="card-header">
-            <h2>1. Choose Operation</h2>
+            <h2 id="operations-heading">1. Choose Operation</h2>
           </div>
           <div className="op-grid" role="radiogroup" aria-label="Analysis operation">
             {OPERATIONS.map((op) => (
-              <button
-                key={op.id}
-                type="button"
-                className={`op-card ${operation === op.id ? 'active' : ''}`}
-                onClick={() => setOperation(op.id)}
-                aria-pressed={operation === op.id}
-              >
-                <span className="op-title">{op.label}</span>
-                <span className="op-desc">{op.description}</span>
-              </button>
+              <label key={op.id} className={`op-card ${operation === op.id ? 'active' : ''}`}>
+                <input
+                  className="op-radio"
+                  type="radio"
+                  name="operation"
+                  value={op.id}
+                  checked={operation === op.id}
+                  onChange={() => setOperation(op.id)}
+                  aria-labelledby={`operation-${op.id}-title`}
+                  aria-describedby={`operation-${op.id}-description`}
+                />
+                <span className="op-title" id={`operation-${op.id}-title`}>{op.label}</span>
+                <span className="op-desc" id={`operation-${op.id}-description`}>{op.description}</span>
+              </label>
             ))}
           </div>
         </section>
 
-        <section className="card">
+        <section className="card" aria-labelledby="source-heading">
           <div className="card-header">
-            <h2>2. Source Code</h2>
+            <h2 id="source-heading">2. Source Code</h2>
             <div className="controls">
               <select
                 aria-label="Programming language"
@@ -254,11 +258,15 @@ function App() {
           </div>
         )}
 
+        <span className="sr-only" role="status">
+          {copied ? 'Output copied to clipboard.' : loading ? 'Analyzing.' : response ? 'Analysis complete.' : ''}
+        </span>
+
         {response && (
-          <section className="card response" aria-live="polite">
+          <section className="card response" aria-labelledby="result-heading">
             <div className="card-header">
               <div className="response-title">
-                <h2>Result</h2>
+                <h2 id="result-heading">Result</h2>
                 <span className="provider-badge">{providerLabel}</span>
               </div>
               <button type="button" className="btn-secondary" onClick={handleCopy}>

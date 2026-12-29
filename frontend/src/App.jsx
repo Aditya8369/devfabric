@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import './App.css';
+import './SkipLink.css';
 
 const SAMPLE_SNIPPETS = {
   python: `def fetch_user_scores(users=[]):
@@ -166,6 +167,13 @@ function App() {
 
   return (
     <div className="app">
+      <a
+        className="skip-link"
+        href="#main-content"
+        onClick={() => document.getElementById('main-content')?.focus()}
+      >
+        Skip to main content
+      </a>
       <header className="hero" id="top">
         <h1>DevFabric</h1>
         <p className="subtitle">
@@ -174,7 +182,7 @@ function App() {
         </p>
       </header>
 
-      <main className="container">
+      <main className="container" id="main-content" tabIndex={-1}>
         <section className="card" id="operations">
           <div className="card-header">
             <h2>1. Choose Operation</h2>

@@ -80,6 +80,15 @@ function App() {
     setError('');
   };
 
+  const handleClear = () => {
+    setCode('');
+    setContext('');
+    setResponse(null);
+    setResultType(null);
+    setError('');
+    setCopied(false);
+  };
+
   const handleAnalyze = async () => {
     if (!code.trim()) {
       setError('Please paste or load a code snippet before running DevFabric.');
@@ -210,6 +219,9 @@ function App() {
               </select>
               <button type="button" className="btn-secondary" onClick={handleLoadSample}>
                 Load Sample
+              </button>
+              <button type="button" className="btn-secondary" onClick={handleClear}>
+                Clear
               </button>
             </div>
           </div>

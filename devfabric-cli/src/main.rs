@@ -1,10 +1,5 @@
 mod cli;
-mod config;
-mod commands;
-mod ai_client;
 
-use anyhow::Result;
-
-fn main() -> Result<()> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     cli::run()
 }

@@ -9,6 +9,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     match args[1].as_str() {
+        "--version" => println!("devfabric {}", env!("CARGO_PKG_VERSION")),
         "init" => commands::init()?,
         "ai" => {
             if args.len() < 3 {
@@ -32,16 +33,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     Ok(())
-}
-
-mod config {
-    pub fn get_api_url() -> String {
-        env::var("DEVFABRIC_API_URL")
-            .unwrap_or_else(|_| "http://localhost:8000".to_string())
-    }
-    pub fn get_api_key() -> Option<String> {
-        env::var("DEVFABRIC_API_KEY").ok()
-    }
 }
 
 mod commands {
@@ -73,6 +64,8 @@ mod commands {
 
 fn print_help() {
     println!("DevFabric CLI - AI Developer Experience Platform");
+    println!("\nOptions:");
+    println!("  --version     Print the DevFabric CLI version");
     println!("\nCommands:");
     println!("  init          Initialize DevFabric in current directory");
     println!("  ai <prompt>   Send AI query about your codebase");

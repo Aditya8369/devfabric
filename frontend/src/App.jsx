@@ -60,6 +60,7 @@ function App() {
   const [language, setLanguage] = useState('python');
   const [operation, setOperation] = useState('explain');
   const [context, setContext] = useState('');
+  const [localOnly, setLocalOnly] = useState(false);
   const [response, setResponse] = useState(null);
   const [resultType, setResultType] = useState(null);
   const [error, setError] = useState('');
@@ -97,12 +98,14 @@ function App() {
             code,
             language,
             framework: language === 'python' ? 'pytest' : 'jest',
+            local_only: localOnly,
           }
         : {
             code,
             query: operation,
             context,
             language,
+            local_only: localOnly,
           };
 
     try {
@@ -235,6 +238,18 @@ function App() {
               />
             </div>
           )}
+
+          <div className="context-row">
+            <label htmlFor="local-only-input" className="checkbox-label">
+              <input
+                id="local-only-input"
+                type="checkbox"
+                checked={localOnly}
+                onChange={(e) => setLocalOnly(e.target.checked)}
+              />
+              <span>Force local analysis (skip LLM provider)</span>
+            </label>
+          </div>
 
           <div className="action-row">
             <button

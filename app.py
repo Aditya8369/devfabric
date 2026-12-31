@@ -11,14 +11,27 @@ from __future__ import annotations
 import ast
 import os
 import re
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any, Optional
 
 import httpx
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
+
+from backend.jobs import (
+    JobCapacityError,
+    JobExpiredError,
+    JobListResponse,
+    JobManager,
+    JobNotFoundError,
+    JobResponse,
+    JobStatus,
+    JobSubmitRequest,
+    create_job_store,
+)
 
 # Load local .env file if present (does not override existing env vars)
 load_dotenv()
@@ -37,6 +50,15 @@ _raw_cors = os.getenv("CORS_ORIGINS", "*").strip()
 CORS_ORIGINS = ["*"] if _raw_cors == "*" else [o.strip() for o in _raw_cors.split(",") if o.strip()]
 
 MAX_CODE_LENGTH = 50_000
+
+job_store = create_job_store()
+job_manager = JobManager(store=job_store)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    yield
+    job_manager.shutdown(wait=False)
 
 
 # --- Pydantic Models ---
@@ -122,6 +144,7 @@ app = FastAPI(
     version=APP_VERSION,
     docs_url="/docs",
     redoc_url="/redoc",
+    lifespan=lifespan,
 )
 
 app.add_middleware(
@@ -148,6 +171,9 @@ async def root():
             "explain": "/api/ai/explain",
             "generate_tests": "/api/ai/generate-tests",
             "debug": "/api/ai/debug",
+            "jobs_submit": "/api/jobs/analyze",
+            "jobs_list": "/api/jobs",
+            "jobs_status": "/api/jobs/{job_id}",
         },
     }
 
@@ -163,26 +189,101 @@ async def health():
     }
 
 
+def _build_explain_result(query: CodeQuery) -> dict[str, Any]:
+    """Run explain analysis and return serialized AIResponse fields."""
+    language = query.language.lower()
+    analysis, suggestions, metadata = analyze_snippet(
+        code=query.code,
+        query=query.query,
+        context=query.context,
+        language=language,
+    )
+    metadata["query_type"] = query.query
+    metadata["language"] = language
+    metadata["code_length"] = len(query.code)
+    metadata["line_count"] = len(query.code.splitlines())
+    return {
+        "analysis": analysis,
+        "execution": "",
+        "suggestions": suggestions,
+        "metadata": metadata,
+    }
+
+
+def _build_test_generation_result(test_req: TestGeneration) -> dict[str, Any]:
+    """Run test generation and return serialized TestGenerationResponse fields."""
+    language = test_req.language.lower()
+    framework = test_req.framework.lower()
+    tests, metadata = generate_test_cases(test_req.code, language, framework)
+    metadata["code_length"] = len(test_req.code)
+    return {
+        "tests": tests,
+        "count": len(tests),
+        "language": language,
+        "framework": framework,
+        "metadata": metadata,
+    }
+
+
+def _build_debug_result(query: CodeQuery) -> dict[str, Any]:
+    """Run debug analysis and return serialized DebugResponse fields."""
+    language = query.language.lower()
+    details, metadata = find_bugs(query.code, query.query, query.context, language)
+    issues = [
+        f"[{item.severity.upper()}]"
+        + (f" (Line {item.line})" if item.line else "")
+        + f" {item.message}"
+        + (f" — Suggestion: {item.suggestion}" if item.suggestion else "")
+        for item in details
+    ]
+    metadata["language"] = language
+    metadata["code_length"] = len(query.code)
+    return {
+        "issues": issues,
+        "details": [item.model_dump() for item in details],
+        "count": len(details),
+        "metadata": metadata,
+    }
+
+
+def _run_job_operation(req: JobSubmitRequest, report_progress) -> dict[str, Any]:
+    """Execute a submitted analysis job with explicit progress updates."""
+    report_progress(25, "analyzing", f"Running {req.operation} analysis")
+    if req.operation == "explain":
+        payload = _build_explain_result(
+            CodeQuery(
+                code=req.code,
+                query=req.query,
+                context=req.context,
+                language=req.language,
+            )
+        )
+    elif req.operation == "generate-tests":
+        payload = _build_test_generation_result(
+            TestGeneration(
+                code=req.code,
+                language=req.language,
+                framework=req.framework,
+            )
+        )
+    else:
+        payload = _build_debug_result(
+            CodeQuery(
+                code=req.code,
+                query=req.query,
+                context=req.context,
+                language=req.language,
+            )
+        )
+    report_progress(85, "formatting", "Finalizing analysis results")
+    return payload
+
+
 @app.post("/api/ai/explain", response_model=AIResponse)
 async def explain_code(query: CodeQuery):
     """Explain code functionality and suggest code quality improvements."""
     try:
-        analysis, suggestions, metadata = analyze_snippet(
-            code=query.code,
-            query=query.query,
-            context=query.context,
-            language=query.language.lower(),
-        )
-        metadata["query_type"] = query.query
-        metadata["language"] = query.language.lower()
-        metadata["code_length"] = len(query.code)
-        metadata["line_count"] = len(query.code.splitlines())
-
-        return AIResponse(
-            analysis=analysis,
-            suggestions=suggestions,
-            metadata=metadata,
-        )
+        return AIResponse(**_build_explain_result(query))
     except HTTPException:
         raise
     except Exception as exc:
@@ -193,18 +294,7 @@ async def explain_code(query: CodeQuery):
 async def generate_tests(test_req: TestGeneration):
     """Generate unit test stubs and edge-case templates for submitted code."""
     try:
-        language = test_req.language.lower()
-        framework = test_req.framework.lower()
-        tests, metadata = generate_test_cases(test_req.code, language, framework)
-        metadata["code_length"] = len(test_req.code)
-
-        return TestGenerationResponse(
-            tests=tests,
-            count=len(tests),
-            language=language,
-            framework=framework,
-            metadata=metadata,
-        )
+        return TestGenerationResponse(**_build_test_generation_result(test_req))
     except HTTPException:
         raise
     except Exception as exc:
@@ -215,28 +305,58 @@ async def generate_tests(test_req: TestGeneration):
 async def debug_code(query: CodeQuery):
     """Analyze code for potential bugs, anti-patterns, and syntax errors."""
     try:
-        language = query.language.lower()
-        details, metadata = find_bugs(query.code, query.query, query.context, language)
-        issues = [
-            f"[{item.severity.upper()}]"
-            + (f" (Line {item.line})" if item.line else "")
-            + f" {item.message}"
-            + (f" — Suggestion: {item.suggestion}" if item.suggestion else "")
-            for item in details
-        ]
-        metadata["language"] = language
-        metadata["code_length"] = len(query.code)
-
-        return DebugResponse(
-            issues=issues,
-            details=details,
-            count=len(details),
-            metadata=metadata,
-        )
+        return DebugResponse(**_build_debug_result(query))
     except HTTPException:
         raise
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Debugging analysis failed: {exc}") from exc
+
+
+@app.post("/api/jobs/analyze", response_model=JobResponse, status_code=202)
+async def submit_analysis_job(req: JobSubmitRequest):
+    """Submit a long-running analysis as a tracked background job."""
+    try:
+        record = job_manager.submit(
+            operation=req.operation,
+            runner=lambda report_progress: _run_job_operation(req, report_progress),
+        )
+        return JobResponse.from_record(record)
+    except JobCapacityError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+
+
+@app.get("/api/jobs", response_model=JobListResponse)
+async def list_analysis_jobs(
+    status: Optional[JobStatus] = Query(None, description="Filter by job status"),
+    limit: int = Query(20, ge=1, le=100, description="Maximum number of jobs to return"),
+):
+    """List tracked background analysis jobs and configured resource bounds."""
+    records, bounds = job_manager.list_jobs(status=status, limit=limit)
+    return JobListResponse(
+        jobs=[JobResponse.from_record(rec) for rec in records],
+        count=len(records),
+        bounds=bounds,
+    )
+
+
+@app.get("/api/jobs/{job_id}", response_model=JobResponse)
+async def get_analysis_job(job_id: str):
+    """Retrieve status, progress, and terminal result or error for a job."""
+    try:
+        record = job_manager.get_job(job_id)
+        return JobResponse.from_record(record)
+    except JobNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.") from exc
+    except JobExpiredError as exc:
+        raise HTTPException(status_code=410, detail=f"Job '{job_id}' has expired.") from exc
+
+
+@app.delete("/api/jobs/{job_id}")
+async def delete_analysis_job(job_id: str):
+    """Cancel a queued job or delete a tracked job record."""
+    if not job_manager.delete_job(job_id):
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
+    return {"deleted": True, "job_id": job_id}
 
 
 # --- AI Provider Boundary ---

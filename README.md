@@ -133,6 +133,10 @@ Open `http://localhost:3000` to use DevFabric. The API runs at `http://127.0.0.1
 | `POST` | `/api/ai/explain` | Explain code and return quality suggestions |
 | `POST` | `/api/ai/debug` | Report selected potential issues |
 | `POST` | `/api/ai/generate-tests` | Generate test snippets |
+| `POST` | `/api/jobs/analyze` | Submit an asynchronous background analysis job (`202`) |
+| `GET` | `/api/jobs` | List tracked background jobs and resource bounds |
+| `GET` | `/api/jobs/{job_id}` | Retrieve job progress, status, and terminal result or error |
+| `DELETE` | `/api/jobs/{job_id}` | Cancel a queued job or delete a tracked job record |
 
 The API accepts Python, JavaScript, and TypeScript code. See `/docs` for request and response schemas.
 
@@ -148,6 +152,13 @@ The API accepts Python, JavaScript, and TypeScript code. See `/docs` for request
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Provider API base URL |
 | `OPENAI_MODEL` | `gpt-4o-mini` | Model name sent to the provider |
 | `DEVFABRIC_API_URL` | `http://127.0.0.1:8000` | Backend URL used by the Rust CLI prototype |
+| `DEVFABRIC_JOB_STORE` | `sqlite` | Background job store backend (`sqlite` or `memory`) |
+| `DEVFABRIC_JOB_STORE_PATH` | *(system temp dir)* | Custom SQLite path for background job persistence |
+| `DEVFABRIC_JOB_TTL_SECONDS` | `3600` | Job expiration time in seconds (`410 Gone` once expired) |
+| `DEVFABRIC_MAX_JOBS` | `200` | Maximum stored jobs before evicting terminal/rejecting (`429`) |
+| `DEVFABRIC_JOB_WORKERS` | `2` | Bounded worker thread pool size for background jobs |
+| `DEVFABRIC_JOB_TIMEOUT_SECONDS` | `60` | Per-job execution timeout before transitioning to `failed` |
+| `DEVFABRIC_JOB_EXECUTION_MODE` | `auto` | `auto` (`background` locally, `inline` on Vercel), `background`, or `inline` |
 
 Do not commit `.env` files or credentials.
 
@@ -161,6 +172,13 @@ Do not commit `.env` files or credentials.
 ## Deployment
 
 The repository includes a Vercel configuration in [`vercel.json`](vercel.json) for the frontend and backend services. Deployment requires importing the repository into Vercel and configuring any environment variables you need. LLM credentials are optional.
+
+### Background jobs & environment compatibility
+
+Long-running analyses can be submitted to `POST /api/jobs/analyze` and polled via `GET /api/jobs/{job_id}` through `queued`, `running`, `completed`, and `failed` states with explicit progress (`0`–`100`), stage, and `expires_at` metadata.
+
+- **Local development:** Uses a zero-dependency SQLite store (`DEVFABRIC_JOB_STORE=sqlite`) and a bounded `ThreadPoolExecutor` (`DEVFABRIC_JOB_WORKERS=2`) so jobs survive `--reload` restarts without requiring Redis or external brokers.
+- **Serverless (Vercel):** When `VERCEL` is detected (`DEVFABRIC_JOB_EXECUTION_MODE=auto`), jobs execute inline during the request while still persisting the full tracked job lifecycle in `/tmp`. For multi-instance horizontal scaling, swap in a shared external `JobStore` implementation.
 
 ## Project layout
 

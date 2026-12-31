@@ -183,6 +183,12 @@ The repository includes a Vercel configuration in [`vercel.json`](vercel.json) f
 └── vercel.json
 ```
 
+### HTTP protocol support
+
+Vercel serves deployments over HTTPS and negotiates HTTP/2 automatically, so DevFabric needs no protocol settings. Vercel's [CDN security documentation](https://vercel.com/docs/cdn-security) does not list HTTP/3 as a supported protocol.
+
+To verify, open the deployment in a browser, open DevTools → **Network**, enable the **Protocol** column and reload. The site's requests should show `h2`.
+
 ## Maintainer and community
 
 - **Repository owner:** [@deepikagandla7456](https://github.com/deepikagandla7456)

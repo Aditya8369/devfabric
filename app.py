@@ -14,11 +14,12 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
+
+from backend.providers import ProviderError, ProviderResponse, get_model_provider
 
 # Load local .env file if present (does not override existing env vars)
 load_dotenv()
@@ -141,7 +142,7 @@ async def root():
         "name": "DevFabric AI Platform",
         "version": APP_VERSION,
         "status": "running",
-        "llm_configured": bool(OPENAI_API_KEY),
+        "llm_configured": _is_llm_configured(),
         "docs": "/docs",
         "endpoints": {
             "health": "/api/health",
@@ -158,7 +159,7 @@ async def health():
     return {
         "status": "healthy",
         "version": APP_VERSION,
-        "llm_configured": bool(OPENAI_API_KEY),
+        "llm_configured": _is_llm_configured(),
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -240,49 +241,26 @@ async def debug_code(query: CodeQuery):
 
 
 # --- AI Provider Boundary ---
-def _call_llm_provider(prompt: str) -> tuple[Optional[str], Optional[str]]:
-    """Call an optional OpenAI-compatible chat completions endpoint.
-
-    Returns a tuple of ``(response_text, error_message)``.
-    If no API key is configured, returns ``(None, None)``.
-    """
-    api_key = os.getenv("OPENAI_API_KEY", "").strip()
-    if not api_key:
-        return None, None
-
-    base_url = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
-    model = os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip()
-
+def _is_llm_configured() -> bool:
+    """Return True when the active model provider has valid configuration."""
     try:
-        response = httpx.post(
-            f"{base_url}/chat/completions",
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-            },
-            json={
-                "model": model,
-                "messages": [
-                    {
-                        "role": "system",
-                        "content": (
-                            "You are DevFabric, a concise, accurate software engineering assistant. "
-                            "Respond in clear markdown."
-                        ),
-                    },
-                    {"role": "user", "content": prompt},
-                ],
-                "max_tokens": 700,
-                "temperature": 0.2,
-            },
-            timeout=20.0,
-        )
-        response.raise_for_status()
-        payload = response.json()
-        content = payload["choices"][0]["message"]["content"].strip()
-        return content, None
-    except Exception as exc:
+        return get_model_provider().is_configured()
+    except ProviderError:
+        return False
+
+
+def _call_llm_provider(prompt: str) -> tuple[Optional[ProviderResponse], Optional[str]]:
+    """Invoke the configured model provider adapter.
+
+    Returns a tuple of ``(ProviderResponse, error_message)``.
+    If no provider credentials are configured, returns ``(None, None)``.
+    """
+    try:
+        provider = get_model_provider()
+    except ProviderError as exc:
         return None, str(exc)
+
+    return provider.try_complete(prompt)
 
 
 # --- Local Static Analyzers ---
@@ -467,9 +445,9 @@ def analyze_snippet(
     ai_result, provider_error = _call_llm_provider(prompt)
     if ai_result:
         return (
-            ai_result,
+            ai_result.content,
             ["Review AI suggestions before applying them to production code."],
-            {"provider": "openai-compatible", "model": os.getenv("OPENAI_MODEL", "gpt-4o-mini")},
+            {"provider": ai_result.provider, "model": ai_result.model},
         )
 
     if language == "python":
@@ -497,9 +475,9 @@ def generate_test_cases(code: str, language: str, framework: str) -> tuple[list[
     )
     ai_result, provider_error = _call_llm_provider(prompt)
     if ai_result:
-        return [ai_result], {
-            "provider": "openai-compatible",
-            "model": os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
+        return [ai_result.content], {
+            "provider": ai_result.provider,
+            "model": ai_result.model,
         }
 
     tests: list[str] = []

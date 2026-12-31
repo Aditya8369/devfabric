@@ -144,12 +144,21 @@ The API accepts Python, JavaScript, and TypeScript code. See `/docs` for request
 | `DEVFABRIC_API_PORT` | `8000` | Port for direct backend startup |
 | `DEVFABRIC_DEBUG` | `False` | Enables reload in the direct-run configuration |
 | `CORS_ORIGINS` | `*` | Comma-separated allowed browser origins |
+| `DEVFABRIC_PROVIDER` | `openai-compatible` | Registered model provider adapter name |
 | `OPENAI_API_KEY` | *(unset)* | Optional key for an OpenAI-compatible provider |
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Provider API base URL |
 | `OPENAI_MODEL` | `gpt-4o-mini` | Model name sent to the provider |
+| `OPENAI_TIMEOUT` | `20.0` | Request timeout in seconds for provider calls |
 | `DEVFABRIC_API_URL` | `http://127.0.0.1:8000` | Backend URL used by the Rust CLI prototype |
 
 Do not commit `.env` files or credentials.
+
+### Supporting additional model providers
+
+Model provider integration is isolated behind the `ModelProvider` adapter interface in [`backend/providers.py`](backend/providers.py):
+
+- **OpenAI-compatible services** (such as OpenRouter, Groq, Together, or local Ollama/vLLM servers): set `OPENAI_BASE_URL`, `OPENAI_MODEL`, and `OPENAI_API_KEY` in `.env` without modifying application code.
+- **Custom provider APIs**: subclass `ModelProvider` (implementing `is_configured`, `model_name`, `build_request`, `parse_response`, and `complete`), register it via `register_provider("<name>", YourProvider)`, and select it with `DEVFABRIC_PROVIDER=<name>`.
 
 ## Important notes
 
@@ -169,6 +178,7 @@ The repository includes a Vercel configuration in [`vercel.json`](vercel.json) f
 ├── api/                      # API entry point
 ├── app.py                    # FastAPI application and analysis logic
 ├── backend/
+│   ├── providers.py          # Model provider adapter interface and OpenAI-compatible client
 │   └── tests/                # Backend tests
 ├── frontend/                 # React web application
 ├── devfabric-cli/            # Rust CLI scaffold

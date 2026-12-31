@@ -38,6 +38,38 @@ CORS_ORIGINS = ["*"] if _raw_cors == "*" else [o.strip() for o in _raw_cors.spli
 
 MAX_CODE_LENGTH = 50_000
 
+# --- Supported Language/Framework Combinations ---
+SUPPORTED_LANGUAGES = {"python", "javascript", "typescript"}
+
+# Maps language -> set of supported test frameworks
+SUPPORTED_FRAMEWORKS = {
+    "python": {"pytest"},
+    "javascript": {"jest"},
+    "typescript": {"jest"},
+}
+
+def validate_language(language: str) -> str:
+    """Validate that the language is supported."""
+    normalized = language.lower()
+    if normalized not in SUPPORTED_LANGUAGES:
+        raise ValueError(
+            f"Unsupported language: '{language}'. "
+            f"Supported languages: {', '.join(sorted(SUPPORTED_LANGUAGES))}."
+        )
+    return normalized
+
+def validate_framework(language: str, framework: str) -> str:
+    """Validate that the framework is supported for the given language."""
+    normalized_lang = language.lower()
+    normalized_framework = framework.lower()
+    supported = SUPPORTED_FRAMEWORKS.get(normalized_lang, set())
+    if normalized_framework not in supported:
+        raise ValueError(
+            f"Unsupported framework '{framework}' for language '{language}'. "
+            f"Supported frameworks for {language}: {', '.join(sorted(supported)) if supported else 'none'}."
+        )
+    return normalized_framework
+
 
 # --- Pydantic Models ---
 class CodeQuery(BaseModel):
@@ -47,6 +79,11 @@ class CodeQuery(BaseModel):
     query: str = Field("explain", description="What to do with the code")
     context: str = Field("", description="Optional project or task context")
     language: str = Field("python", description="Programming language (python, javascript, typescript)")
+
+    @field_validator("language")
+    @classmethod
+    def validate_language_field(cls, value: str) -> str:
+        return validate_language(value)
 
     @field_validator("code")
     @classmethod
@@ -73,6 +110,17 @@ class TestGeneration(BaseModel):
     language: str = Field("python", description="Programming language")
     code: str = Field(..., description="Source code to generate tests for")
     framework: str = Field("pytest", description="Testing framework (e.g. pytest, jest)")
+
+    @field_validator("language")
+    @classmethod
+    def validate_language_field(cls, value: str) -> str:
+        return validate_language(value)
+
+    @field_validator("framework")
+    @classmethod
+    def validate_framework_field(cls, value: str, info) -> str:
+        language = info.data.get("language", "python")
+        return validate_framework(language, value)
 
     @field_validator("code")
     @classmethod

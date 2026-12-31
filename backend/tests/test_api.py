@@ -107,3 +107,97 @@ def test_debug_javascript_loose_equality():
     assert response.status_code == 200
     data = response.json()
     assert data["count"] >= 2
+
+
+def test_explain_rejects_unsupported_language():
+    response = client.post(
+        "/api/ai/explain",
+        json={"code": "def x(): pass", "language": "ruby"},
+    )
+    assert response.status_code == 422
+    data = response.json()
+    assert "Unsupported language" in str(data["detail"])
+    assert "ruby" in str(data["detail"]).lower()
+
+
+def test_debug_rejects_unsupported_language():
+    response = client.post(
+        "/api/ai/debug",
+        json={"code": "def x(): pass", "query": "debug", "language": "go"},
+    )
+    assert response.status_code == 422
+    data = response.json()
+    assert "Unsupported language" in str(data["detail"])
+
+
+def test_generate_tests_rejects_unsupported_language():
+    response = client.post(
+        "/api/ai/generate-tests",
+        json={"code": "def x(): pass", "language": "rust", "framework": "pytest"},
+    )
+    assert response.status_code == 422
+    data = response.json()
+    assert "Unsupported language" in str(data["detail"])
+
+
+def test_generate_tests_rejects_unsupported_framework_for_python():
+    response = client.post(
+        "/api/ai/generate-tests",
+        json={"code": "def x(): pass", "language": "python", "framework": "jest"},
+    )
+    assert response.status_code == 422
+    data = response.json()
+    assert "Unsupported framework" in str(data["detail"])
+    assert "pytest" in str(data["detail"])
+
+
+def test_generate_tests_rejects_unsupported_framework_for_javascript():
+    response = client.post(
+        "/api/ai/generate-tests",
+        json={"code": "function x() {}", "language": "javascript", "framework": "pytest"},
+    )
+    assert response.status_code == 422
+    data = response.json()
+    assert "Unsupported framework" in str(data["detail"])
+    assert "jest" in str(data["detail"])
+
+
+def test_generate_tests_accepts_valid_combinations():
+    # Python + pytest
+    response = client.post(
+        "/api/ai/generate-tests",
+        json={"code": "def x(): pass", "language": "python", "framework": "pytest"},
+    )
+    assert response.status_code == 200
+
+    # JavaScript + jest
+    response = client.post(
+        "/api/ai/generate-tests",
+        json={"code": "function x() {}", "language": "javascript", "framework": "jest"},
+    )
+    assert response.status_code == 200
+
+    # TypeScript + jest
+    response = client.post(
+        "/api/ai/generate-tests",
+        json={"code": "function x() {}", "language": "typescript", "framework": "jest"},
+    )
+    assert response.status_code == 200
+
+
+def test_explain_accepts_all_supported_languages():
+    for lang in ["python", "javascript", "typescript"]:
+        response = client.post(
+            "/api/ai/explain",
+            json={"code": "x = 1", "language": lang},
+        )
+        assert response.status_code == 200, f"Failed for language: {lang}"
+
+
+def test_debug_accepts_all_supported_languages():
+    for lang in ["python", "javascript", "typescript"]:
+        response = client.post(
+            "/api/ai/debug",
+            json={"code": "x = 1", "query": "debug", "language": lang},
+        )
+        assert response.status_code == 200, f"Failed for language: {lang}"

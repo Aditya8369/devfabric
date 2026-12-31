@@ -9,6 +9,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     match args[1].as_str() {
+        "--version" | "-V" => {
+            println!("devfabric-cli {}", env!("CARGO_PKG_VERSION"));
+        }
         "init" => commands::init()?,
         "ai" => {
             if args.len() < 3 {
@@ -34,10 +37,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+#[allow(dead_code)]
 mod config {
+    use std::env;
+
     pub fn get_api_url() -> String {
-        env::var("DEVFABRIC_API_URL")
-            .unwrap_or_else(|_| "http://localhost:8000".to_string())
+        env::var("DEVFABRIC_API_URL").unwrap_or_else(|_| "http://localhost:8000".to_string())
     }
     pub fn get_api_key() -> Option<String> {
         env::var("DEVFABRIC_API_KEY").ok()
@@ -79,6 +84,28 @@ fn print_help() {
     println!("  test          Auto-generate test cases");
     println!("  debug <err>   Debug a specific error message");
     println!("  deploy        Deploy your project locally");
+    println!("\nOptions:");
+    println!("  -V, --version  Print version information");
     println!("\nBeta Program: https://devfabric.ai/beta");
     println!("Report Issues: https://github.com/devfabric/issues");
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn package_version_is_valid_semver() {
+        let version = env!("CARGO_PKG_VERSION");
+        let parts: Vec<&str> = version.split('.').collect();
+        assert_eq!(
+            parts.len(),
+            3,
+            "CARGO_PKG_VERSION should be MAJOR.MINOR.PATCH"
+        );
+        for part in parts {
+            assert!(
+                part.parse::<u64>().is_ok(),
+                "version segment '{part}' should be numeric"
+            );
+        }
+    }
 }

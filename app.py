@@ -16,9 +16,11 @@ from typing import Any, Optional
 
 import httpx
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
+
+from backend.auth import is_auth_enabled, require_api_key
 
 # Load local .env file if present (does not override existing env vars)
 load_dotenv()
@@ -142,6 +144,7 @@ async def root():
         "version": APP_VERSION,
         "status": "running",
         "llm_configured": bool(OPENAI_API_KEY),
+        "auth_required": is_auth_enabled(),
         "docs": "/docs",
         "endpoints": {
             "health": "/api/health",
@@ -159,11 +162,16 @@ async def health():
         "status": "healthy",
         "version": APP_VERSION,
         "llm_configured": bool(OPENAI_API_KEY),
+        "auth_required": is_auth_enabled(),
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
 
-@app.post("/api/ai/explain", response_model=AIResponse)
+@app.post(
+    "/api/ai/explain",
+    response_model=AIResponse,
+    dependencies=[Depends(require_api_key)],
+)
 async def explain_code(query: CodeQuery):
     """Explain code functionality and suggest code quality improvements."""
     try:
@@ -189,7 +197,11 @@ async def explain_code(query: CodeQuery):
         raise HTTPException(status_code=500, detail=f"Analysis failed: {exc}") from exc
 
 
-@app.post("/api/ai/generate-tests", response_model=TestGenerationResponse)
+@app.post(
+    "/api/ai/generate-tests",
+    response_model=TestGenerationResponse,
+    dependencies=[Depends(require_api_key)],
+)
 async def generate_tests(test_req: TestGeneration):
     """Generate unit test stubs and edge-case templates for submitted code."""
     try:
@@ -211,7 +223,11 @@ async def generate_tests(test_req: TestGeneration):
         raise HTTPException(status_code=500, detail=f"Test generation failed: {exc}") from exc
 
 
-@app.post("/api/ai/debug", response_model=DebugResponse)
+@app.post(
+    "/api/ai/debug",
+    response_model=DebugResponse,
+    dependencies=[Depends(require_api_key)],
+)
 async def debug_code(query: CodeQuery):
     """Analyze code for potential bugs, anti-patterns, and syntax errors."""
     try:

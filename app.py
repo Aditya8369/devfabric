@@ -16,9 +16,11 @@ from typing import Any, Optional
 
 import httpx
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
+
+from backend.rate_limit import enforce_rate_limit
 
 # Load local .env file if present (does not override existing env vars)
 load_dotenv()
@@ -163,7 +165,7 @@ async def health():
     }
 
 
-@app.post("/api/ai/explain", response_model=AIResponse)
+@app.post("/api/ai/explain", response_model=AIResponse, dependencies=[Depends(enforce_rate_limit)])
 async def explain_code(query: CodeQuery):
     """Explain code functionality and suggest code quality improvements."""
     try:
@@ -189,7 +191,7 @@ async def explain_code(query: CodeQuery):
         raise HTTPException(status_code=500, detail=f"Analysis failed: {exc}") from exc
 
 
-@app.post("/api/ai/generate-tests", response_model=TestGenerationResponse)
+@app.post("/api/ai/generate-tests", response_model=TestGenerationResponse, dependencies=[Depends(enforce_rate_limit)])
 async def generate_tests(test_req: TestGeneration):
     """Generate unit test stubs and edge-case templates for submitted code."""
     try:
@@ -211,7 +213,7 @@ async def generate_tests(test_req: TestGeneration):
         raise HTTPException(status_code=500, detail=f"Test generation failed: {exc}") from exc
 
 
-@app.post("/api/ai/debug", response_model=DebugResponse)
+@app.post("/api/ai/debug", response_model=DebugResponse, dependencies=[Depends(enforce_rate_limit)])
 async def debug_code(query: CodeQuery):
     """Analyze code for potential bugs, anti-patterns, and syntax errors."""
     try:

@@ -144,6 +144,11 @@ The API accepts Python, JavaScript, and TypeScript code. See `/docs` for request
 | `DEVFABRIC_API_PORT` | `8000` | Port for direct backend startup |
 | `DEVFABRIC_DEBUG` | `False` | Enables reload in the direct-run configuration |
 | `CORS_ORIGINS` | `*` | Comma-separated allowed browser origins |
+| `DEVFABRIC_RATE_LIMIT_ENABLED` | `true` | Enables sliding-window rate limits on `/api/ai/*` endpoints |
+| `DEVFABRIC_RATE_LIMIT_REQUESTS` | `60` | Maximum requests allowed per client within each window |
+| `DEVFABRIC_RATE_LIMIT_WINDOW_SECONDS` | `60` | Sliding-window duration in seconds |
+| `DEVFABRIC_RATE_LIMIT_TRUST_PROXY` | `false` | Trust `X-Forwarded-For` / `X-Real-IP` when behind a reverse proxy |
+| `DEVFABRIC_RATE_LIMIT_UNKNOWN_CLIENT_POLICY` | `shared` | Policy for clients without a stable IP (`shared`, `allow`, or `reject`) |
 | `OPENAI_API_KEY` | *(unset)* | Optional key for an OpenAI-compatible provider |
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Provider API base URL |
 | `OPENAI_MODEL` | `gpt-4o-mini` | Model name sent to the provider |
@@ -169,6 +174,7 @@ The repository includes a Vercel configuration in [`vercel.json`](vercel.json) f
 ├── api/                      # API entry point
 ├── app.py                    # FastAPI application and analysis logic
 ├── backend/
+│   ├── rate_limit.py         # Configurable sliding-window rate limiter
 │   └── tests/                # Backend tests
 ├── frontend/                 # React web application
 ├── devfabric-cli/            # Rust CLI scaffold

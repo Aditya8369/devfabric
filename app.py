@@ -9,14 +9,16 @@ so the API works out-of-the-box without external credentials.
 from __future__ import annotations
 
 import ast
+import logging
 import os
 import re
 from datetime import datetime, timezone
 from typing import Any, Optional
+from uuid import uuid4
 
 import httpx
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
 
@@ -130,7 +132,24 @@ app.add_middleware(
     allow_credentials=CORS_ORIGINS != ["*"],
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Request-ID"],
 )
+
+logger = logging.getLogger("uvicorn.error.devfabric")
+
+
+@app.middleware("http")
+async def add_request_id(request: Request, call_next):
+    request.state.request_id = str(uuid4())
+    response = await call_next(request)
+    response.headers["X-Request-ID"] = request.state.request_id
+    # Only log known route templates, never arbitrary URL text or submitted code.
+    path = getattr(request.scope.get("route"), "path", "<unmatched>")
+    logger.info(
+        "request_id=%s %s %s %s",
+        request.state.request_id, request.method, path, response.status_code,
+    )
+    return response
 
 
 # --- API Routes ---

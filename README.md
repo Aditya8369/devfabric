@@ -136,6 +136,10 @@ Open `http://localhost:3000` to use DevFabric. The API runs at `http://127.0.0.1
 
 The API accepts Python, JavaScript, and TypeScript code. See `/docs` for request and response schemas.
 
+### Reporting an API problem
+
+In your browser's developer tools, open **Network**, select the failed request, and copy `X-Request-ID` from **Response Headers**. Include it with the HTTP method, endpoint, and status in your bug report so maintainers can find the matching server log. Each request gets a fresh random UUID, including retries. Leave out source code, request bodies, and credentials.
+
 ## Optional backend environment variables
 
 | Variable | Default | Purpose |

@@ -20,6 +20,12 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
 
+from backend.ts_analyzer import (
+    debug_typescript,
+    explain_typescript,
+    generate_typescript_tests,
+)
+
 # Load local .env file if present (does not override existing env vars)
 load_dotenv()
 
@@ -474,6 +480,8 @@ def analyze_snippet(
 
     if language == "python":
         analysis, suggestions = _explain_python_locally(code, query, context)
+    elif language in {"typescript", "tsx"}:
+        analysis, suggestions = explain_typescript(code, query, context, language=language)
     else:
         analysis, suggestions = _explain_generic_locally(code, query, context, language)
 
@@ -489,7 +497,7 @@ def analyze_snippet(
 
 
 def generate_test_cases(code: str, language: str, framework: str) -> tuple[list[str], dict[str, Any]]:
-    """Generate unit test stubs using AST (Python) or regex patterns (JS/TS)."""
+    """Generate unit test stubs using AST (Python/TS) or regex patterns (JS)."""
     prompt = (
         f"Generate concise, runnable {framework} unit tests (including edge cases) "
         f"for the following {language} code. Return only clean code blocks.\n\n"
@@ -539,6 +547,8 @@ def generate_test_cases(code: str, language: str, framework: str) -> tuple[list[
                 f"# Cannot parse Python code due to syntax error on line {exc.lineno}: {exc.msg}\n"
                 "# Fix the syntax error and regenerate tests."
             )
+    elif language in {"typescript", "tsx"}:
+        tests = generate_typescript_tests(code, framework=framework, language=language)
     else:
         funcs = re.findall(r"(?:function\s+(\w+)|const\s+(\w+)\s*=\s*(?:async\s*)?\()", code)
         names = [f[0] or f[1] for f in funcs if f[0] or f[1]]
@@ -653,6 +663,8 @@ def find_bugs(
                     suggestion="Check punctuation, matching brackets, colons, and indentation near this line.",
                 )
             )
+    elif language in {"typescript", "tsx"}:
+        details = [DebugIssue(**issue) for issue in debug_typescript(code, language=language)]
     else:
         for idx, line in enumerate(code.splitlines(), start=1):
             if re.search(r"(?<![=!])==(?!=)", line):

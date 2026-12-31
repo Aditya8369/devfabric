@@ -98,6 +98,8 @@ npm install
 cd ..
 ```
 
+TypeScript analysis is backed by `tree-sitter` and `tree-sitter-typescript` (installed via `requirements.txt` using prebuilt Python wheels), so the backend does not require a Node.js runtime or `tsc` binary.
+
 ### 3. Configure optional environment variables
 
 DevFabric runs without an LLM API key using its built-in analyzer. If you want to configure an OpenAI-compatible provider, create `.env` from `.env.example`:
@@ -162,6 +164,8 @@ Do not commit `.env` files or credentials.
 
 The repository includes a Vercel configuration in [`vercel.json`](vercel.json) for the frontend and backend services. Deployment requires importing the repository into Vercel and configuring any environment variables you need. LLM credentials are optional.
 
+The Python backend bundles `tree-sitter` and `tree-sitter-typescript` from [`requirements.txt`](requirements.txt) for parser-backed TypeScript analysis, so Python serverless environments (such as Vercel) do not need Node.js or external compiler binaries at runtime.
+
 ## Project layout
 
 ```text
@@ -169,6 +173,7 @@ The repository includes a Vercel configuration in [`vercel.json`](vercel.json) f
 ├── api/                      # API entry point
 ├── app.py                    # FastAPI application and analysis logic
 ├── backend/
+│   ├── ts_analyzer.py        # Parser-backed TypeScript AST analyzer
 │   └── tests/                # Backend tests
 ├── frontend/                 # React web application
 ├── devfabric-cli/            # Rust CLI scaffold

@@ -12,13 +12,15 @@ import ast
 import os
 import re
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
 import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
+
+from backend.analyzer import RuleRegistry, default_registry
 
 # Load local .env file if present (does not override existing env vars)
 load_dotenv()
@@ -97,6 +99,7 @@ class TestGenerationResponse(BaseModel):
 class DebugIssue(BaseModel):
     """Structured debugging finding."""
 
+    rule_id: Optional[str] = Field(None, description="Stable identifier of the rule that produced this finding")
     severity: str = Field(..., description="info, warning, or error")
     message: str = Field(..., description="Description of the potential issue")
     line: Optional[int] = Field(None, description="1-indexed line number if available")
@@ -573,115 +576,31 @@ def find_bugs(
     query: str,
     context: str,
     language: str = "python",
+    *,
+    registry: Optional[RuleRegistry] = None,
+    rule_ids: Optional[Iterable[str]] = None,
+    exclude_rule_ids: Optional[Iterable[str]] = None,
 ) -> tuple[list[DebugIssue], dict[str, Any]]:
-    """Detect potential bugs, anti-patterns, and syntax errors."""
-    details: list[DebugIssue] = []
-
-    if language == "python":
-        try:
-            tree = ast.parse(code)
-            for node in ast.walk(tree):
-                if isinstance(node, ast.ExceptHandler):
-                    if node.type is None:
-                        details.append(
-                            DebugIssue(
-                                severity="warning",
-                                message="Bare `except:` clause catches system exits and keyboard interrupts.",
-                                line=node.lineno,
-                                suggestion="Catch a specific exception type (e.g., `except ValueError:`).",
-                            )
-                        )
-                    if len(node.body) == 1 and isinstance(node.body[0], ast.Pass):
-                        details.append(
-                            DebugIssue(
-                                severity="warning",
-                                message="Exception handler silently ignores errors with `pass`.",
-                                line=node.lineno,
-                                suggestion="Log the error or handle it explicitly instead of swallowing it.",
-                            )
-                        )
-
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    for default in [*node.args.defaults, *node.args.kw_defaults]:
-                        if isinstance(default, (ast.List, ast.Dict, ast.Set)):
-                            details.append(
-                                DebugIssue(
-                                    severity="warning",
-                                    message=f"Mutable default argument in function `{node.name}`.",
-                                    line=node.lineno,
-                                    suggestion="Default to `None` and initialize the container inside the function body.",
-                                )
-                            )
-
-                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-                    if node.func.id in {"eval", "exec"}:
-                        details.append(
-                            DebugIssue(
-                                severity="error",
-                                message=f"Use of `{node.func.id}()` can execute arbitrary code.",
-                                line=node.lineno,
-                                suggestion="Replace with safe parsing (e.g., `ast.literal_eval()` or explicit mapping).",
-                            )
-                        )
-                    elif node.func.id == "print" and "logging" not in code:
-                        details.append(
-                            DebugIssue(
-                                severity="info",
-                                message="Found `print()` call in source code.",
-                                line=node.lineno,
-                                suggestion="Consider using the `logging` module for configurable log levels.",
-                            )
-                        )
-
-                if isinstance(node, ast.Compare):
-                    for op, comparator in zip(node.ops, node.comparators):
-                        if isinstance(op, (ast.Eq, ast.NotEq)) and isinstance(comparator, ast.Constant) and comparator.value is None:
-                            details.append(
-                                DebugIssue(
-                                    severity="info",
-                                    message="Comparing directly with `None` using `==` or `!=`.",
-                                    line=node.lineno,
-                                    suggestion="Use `is None` or `is not None` (PEP 8).",
-                                )
-                            )
-        except SyntaxError as exc:
-            details.append(
-                DebugIssue(
-                    severity="error",
-                    message=f"SyntaxError: {exc.msg}",
-                    line=exc.lineno,
-                    suggestion="Check punctuation, matching brackets, colons, and indentation near this line.",
-                )
-            )
-    else:
-        for idx, line in enumerate(code.splitlines(), start=1):
-            if re.search(r"(?<![=!])==(?!=)", line):
-                details.append(
-                    DebugIssue(
-                        severity="warning",
-                        message="Loose equality `==` can cause unexpected type coercion.",
-                        line=idx,
-                        suggestion="Prefer strict equality `===`.",
-                    )
-                )
-            if "eval(" in line:
-                details.append(
-                    DebugIssue(
-                        severity="error",
-                        message="Use of `eval()` introduces security risks.",
-                        line=idx,
-                        suggestion="Avoid dynamic code evaluation; use safe parsers or lookup tables.",
-                    )
-                )
-            if "console.log(" in line:
-                details.append(
-                    DebugIssue(
-                        severity="info",
-                        message="Found `console.log()` statement.",
-                        line=idx,
-                        suggestion="Remove debug logging before committing or use a logger.",
-                    )
-                )
+    """Detect potential bugs, anti-patterns, and syntax errors using the rule registry."""
+    active_registry = registry or default_registry
+    findings = active_registry.run(
+        code,
+        language=language,
+        query=query,
+        context=context,
+        rule_ids=rule_ids,
+        exclude_rule_ids=exclude_rule_ids,
+    )
+    details = [
+        DebugIssue(
+            rule_id=finding.rule_id,
+            severity=finding.severity,
+            message=finding.message,
+            line=finding.line,
+            suggestion=finding.suggestion,
+        )
+        for finding in findings
+    ]
 
     metadata: dict[str, Any] = {"provider": "local-analyzer"}
     if not details:

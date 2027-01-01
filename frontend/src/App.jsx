@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import './App.css';
+import FeaturesSection from './FeaturesSection';
 import HowItWorks from './HowItWorks';
 import TryItNow from './TryItNow';
 import QuickStart from './QuickStart';
@@ -489,6 +490,15 @@ function App() {
         storageWarning={storageWarning}
       />
       <main className="container">
+        <FeaturesSection
+          onSelect={(id) => {
+            setOperation(id);
+            const button = document.getElementById(`operation-${id}`);
+            button?.focus({ preventScroll: true });
+            const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+            button?.scrollIntoView?.({ behavior: reduced ? 'auto' : 'smooth', block: 'center' });
+          }}
+        />
         <HowItWorks />
         <section className="card" id="operations">
         <section className="card" id="operations" tabIndex={-1} aria-label="Choose operation">
@@ -500,6 +510,7 @@ function App() {
             {OPERATIONS.map((op) => (
               <button
                 key={op.id}
+                id={`operation-${op.id}`}
                 type="button"
                 className={`op-card shadow-sm shadow-interactive ${operation === op.id ? 'active' : ''}`}
                 onClick={() => setOperation(op.id)}

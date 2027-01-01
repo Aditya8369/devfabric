@@ -207,7 +207,7 @@ function App() {
         setStreamActive(false);
       }
     }
-  }, [framework, streaming]);
+  }, [streaming]);
 
   useEffect(() => {
     if (!liveAnalysis || !code.trim()) return undefined;

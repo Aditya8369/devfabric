@@ -136,6 +136,37 @@ Open `http://localhost:3000` to use DevFabric. The API runs at `http://127.0.0.1
 
 The API accepts Python, JavaScript, and TypeScript code. See `/docs` for request and response schemas.
 
+### Try the API with curl
+
+Start the backend with `python -m uvicorn app:app --reload`.
+These examples work without provider credentials using the built-in analyzer.
+
+**Health check**
+
+~~~bash
+curl http://127.0.0.1:8000/api/health
+~~~
+
+**Explain code**
+
+~~~bash
+curl -X POST http://127.0.0.1:8000/api/ai/explain -H "Content-Type: application/json" -d '{"code":"def add(a, b): return a + b","query":"explain","language":"python"}'
+~~~
+
+**Debug code**
+
+~~~bash
+curl -X POST http://127.0.0.1:8000/api/ai/debug -H "Content-Type: application/json" -d '{"code":"def divide(a, b): return a / b","query":"find potential bugs","language":"python"}'
+~~~
+
+**Generate tests**
+
+~~~bash
+curl -X POST http://127.0.0.1:8000/api/ai/generate-tests -H "Content-Type: application/json" -d '{"code":"def add(a, b): return a + b","language":"python","framework":"pytest"}'
+~~~
+
+Do not include API keys or other secrets in request payloads.
+
 ## Optional backend environment variables
 
 | Variable | Default | Purpose |

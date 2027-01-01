@@ -247,6 +247,7 @@ Locally generated snippets are templates, not guaranteed runnable tests. The exa
 | --- | --- | --- |
 | `DEVFABRIC_API_HOST` | `127.0.0.1` | Host for direct backend startup |
 | `DEVFABRIC_API_PORT` | `8000` | Port for direct backend startup |
+| `DEVFABRIC_MAX_CODE_LENGTH` | `50000` | Maximum source characters accepted by explain, debug and generate-tests (inclusive). Set a positive decimal integer and restart the API. Invalid values stop startup. |
 | `DEVFABRIC_DEBUG` | `False` | Enables reload in the direct-run configuration |
 | `CORS_ORIGINS` | `*` | Comma-separated allowed browser origins |
 | `OPENAI_API_KEY` | *(unset)* | Optional key for an OpenAI-compatible provider |

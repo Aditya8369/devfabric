@@ -5,7 +5,6 @@ mod config;
 
 use anyhow::Result;
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    cli::run().await
+fn main() -> Result<()> {
+    cli::run()
 }

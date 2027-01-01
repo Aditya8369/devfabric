@@ -741,6 +741,65 @@ function App() {
         setLoading(false);
       setLoading(false);
     } finally {
+  if (activeRequest.current === controller) {
+    activeRequest.current = null;
+    setLoading(false);
+  }
+}
+}, [framework]);
+
+// Live analysis
+useEffect(() => {
+  if (!liveAnalysis || !code.trim()) return undefined;
+
+  let controller;
+
+  const schedule = debounce(() => {
+    controller = new AbortController();
+    runAnalysis({ code, language, operation, context }, controller);
+  }, 400);
+
+  pendingLive.current = schedule;
+  schedule();
+
+  return () => {
+    schedule.cancel();
+    controller?.abort();
+    if (pendingLive.current === schedule) pendingLive.current = null;
+  };
+}, [liveAnalysis, code, language, operation, context, runAnalysis]);
+
+// Cancel active requests when the component unmounts
+useEffect(() => () => {
+  activeRequest.current?.abort();
+  activeRequest.current = null;
+}, []);
+
+// Manual analysis
+const handleAnalyze = useCallback(() => {
+  pendingLive.current?.cancel();
+  runAnalysis({ code, language, operation, context });
+}, [code, language, operation, context, runAnalysis]);
+
+// Keyboard shortcut: Ctrl + Enter / Cmd + Enter
+useEffect(() => {
+  const handleKeyDown = (event) => {
+    if (
+      event.key === 'Enter' &&
+      (event.ctrlKey || event.metaKey)
+    ) {
+      event.preventDefault();
+
+      if (!loading) {
+        handleAnalyze();
+      }
+    }
+  };
+
+  window.addEventListener('keydown', handleKeyDown);
+
+  return () => {
+    window.removeEventListener('keydown', handleKeyDown);
       if (activeRequest.current === controller) {
         activeRequest.current = null;
         setLoading(false);
@@ -774,6 +833,7 @@ function App() {
     pendingLive.current?.cancel();
     runAnalysis({ code, language, operation, context, framework });
   };
+}, [handleAnalyze, loading]);
 
   const handleSelectFinding = (index) => {
     setSelectedFindingIndex((prev) => (prev === index ? null : index));

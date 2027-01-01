@@ -1,6 +1,5 @@
-import React from 'react';
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
-import '@testing-library/jest-dom';
+import React, { act } from 'react';
+import { createRoot } from 'react-dom/client';
 import App from './App';
 
 function createDeferred() {
@@ -13,13 +12,31 @@ function createDeferred() {
   return { promise, resolve, reject };
 }
 
+let host;
+let root;
+const originalFetch = global.fetch;
+
+function findButton(pattern) {
+  return Array.from(host.querySelectorAll('button')).find((btn) =>
+    pattern.test(btn.textContent || '')
+  );
+}
+
 describe('DevFabric request cancellation', () => {
   beforeEach(() => {
+    global.IS_REACT_ACT_ENVIRONMENT = true;
     global.fetch = jest.fn();
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    act(() => root.render(<App />));
   });
 
   afterEach(() => {
-    jest.resetAllMocks();
+    act(() => root.unmount());
+    host.remove();
+    global.fetch = originalFetch;
+    delete global.IS_REACT_ACT_ENVIRONMENT;
   });
 
   test('cancels an in-flight analysis when Cancel is clicked and resets loading and errors', async () => {
@@ -31,20 +48,19 @@ describe('DevFabric request cancellation', () => {
       return firstRequest.promise;
     });
 
-    render(<App />);
+    act(() => findButton(/run explain code/i).click());
 
-    fireEvent.click(screen.getByRole('button', { name: /run explain code/i }));
-
-    expect(screen.getByRole('status')).toHaveTextContent('Analyzing...');
-    const cancelButton = screen.getByRole('button', { name: /cancel/i });
+    expect(host.querySelector('[role="status"]').textContent).toContain('Analyzing...');
+    const cancelButton = findButton(/cancel/i);
+    expect(cancelButton).toBeTruthy();
     expect(capturedSignal.aborted).toBe(false);
 
-    fireEvent.click(cancelButton);
+    act(() => cancelButton.click());
 
     expect(capturedSignal.aborted).toBe(true);
-    expect(screen.queryByRole('status')).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /cancel/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(host.querySelector('[role="status"]')).toBeNull();
+    expect(findButton(/cancel/i)).toBeUndefined();
+    expect(host.querySelector('[role="alert"]')).toBeNull();
 
     const abortError = new Error('The user aborted a request.');
     abortError.name = 'AbortError';
@@ -54,8 +70,8 @@ describe('DevFabric request cancellation', () => {
       await Promise.resolve();
     });
 
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(host.querySelector('[role="status"]')).toBeNull();
   });
 
   test('cancels in-flight request when a replacement analysis is started and only applies the latest response', async () => {
@@ -73,22 +89,17 @@ describe('DevFabric request cancellation', () => {
         return secondRequest.promise;
       });
 
-    render(<App />);
-
-    // Start first request (Explain Code)
-    fireEvent.click(screen.getByRole('button', { name: /run explain code/i }));
-    expect(screen.getByRole('status')).toHaveTextContent('Analyzing...');
+    act(() => findButton(/run explain code/i).click());
+    expect(host.querySelector('[role="status"]').textContent).toContain('Analyzing...');
     expect(signals[0].aborted).toBe(false);
 
-    // Switch operation and start replacement request (Find Bugs) while first is still pending
-    fireEvent.click(screen.getByRole('button', { name: /find bugs/i }));
-    fireEvent.click(screen.getByRole('button', { name: /run find bugs/i }));
+    act(() => findButton(/find bugs/i).click());
+    act(() => findButton(/run find bugs/i).click());
 
     expect(signals[0].aborted).toBe(true);
     expect(signals[1].aborted).toBe(false);
-    expect(screen.getByRole('status')).toHaveTextContent('Analyzing...');
+    expect(host.querySelector('[role="status"]').textContent).toContain('Analyzing...');
 
-    // Stale first request resolves late - should be ignored and NOT clear loading
     await act(async () => {
       firstRequest.resolve({
         ok: true,
@@ -98,10 +109,9 @@ describe('DevFabric request cancellation', () => {
       await Promise.resolve();
     });
 
-    expect(screen.queryByText('Stale explanation result')).not.toBeInTheDocument();
-    expect(screen.getByRole('status')).toHaveTextContent('Analyzing...');
+    expect(host.textContent).not.toContain('Stale explanation result');
+    expect(host.querySelector('[role="status"]').textContent).toContain('Analyzing...');
 
-    // Latest second request resolves - should update dashboard and clear loading
     await act(async () => {
       secondRequest.resolve({
         ok: true,
@@ -121,12 +131,10 @@ describe('DevFabric request cancellation', () => {
       await Promise.resolve();
     });
 
-    await waitFor(() => {
-      expect(screen.queryByRole('status')).not.toBeInTheDocument();
-    });
-    expect(screen.getByText('Avoid eval() on untrusted input.')).toBeInTheDocument();
-    expect(screen.queryByText('Stale explanation result')).not.toBeInTheDocument();
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(host.querySelector('[role="status"]')).toBeNull();
+    expect(host.textContent).toContain('Avoid eval() on untrusted input.');
+    expect(host.textContent).not.toContain('Stale explanation result');
+    expect(host.querySelector('[role="alert"]')).toBeNull();
   });
 
   test('cancels in-flight request when language changes', async () => {
@@ -138,17 +146,18 @@ describe('DevFabric request cancellation', () => {
       return firstRequest.promise;
     });
 
-    render(<App />);
+    act(() => findButton(/run explain code/i).click());
+    expect(host.querySelector('[role="status"]').textContent).toContain('Analyzing...');
 
-    fireEvent.click(screen.getByRole('button', { name: /run explain code/i }));
-    expect(screen.getByRole('status')).toHaveTextContent('Analyzing...');
-
-    fireEvent.change(screen.getByLabelText('Programming language'), {
-      target: { value: 'javascript' },
+    const select = host.querySelector('select[aria-label="Programming language"]');
+    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+    act(() => {
+      setter.call(select, 'javascript');
+      select.dispatchEvent(new Event('change', { bubbles: true }));
     });
 
     expect(capturedSignal.aborted).toBe(true);
-    expect(screen.queryByRole('status')).not.toBeInTheDocument();
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(host.querySelector('[role="status"]')).toBeNull();
+    expect(host.querySelector('[role="alert"]')).toBeNull();
   });
 });

@@ -138,6 +138,9 @@ fn extract_global_flags(args: &[String]) -> Result<(Option<String>, Option<PathB
         }
         i += 1;
     }
+    *index += 1;
+    Ok(args[*index].clone())
+}
 
     Ok((cli_api_url, explicit_config, rest))
 }

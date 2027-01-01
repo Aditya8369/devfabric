@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import React, { useEffect, useState } from 'react';
 import React, { useEffect, useRef, useState } from 'react';
 import './App.css';
+import { createResponseCache, responseCacheKey } from './responseCache';
 import {
   createResultSnapshot,
   formatChangedFields,
@@ -86,6 +87,7 @@ function formatFallbackDetail(detail) {
 }
 
 function App() {
+  const [responseCache] = useState(() => createResponseCache());
   const [code, setCode] = useState(CODE_EXAMPLES[0].code);
   const [language, setLanguage] = useState('python');
   const [exampleId, setExampleId] = useState('');
@@ -454,7 +456,13 @@ function App() {
             local_only: localOnly,
           };
 
+    const cacheKey = responseCacheKey(selectedOp.endpoint, payload);
     try {
+      const cached = responseCache.get(cacheKey);
+      if (cached !== undefined) {
+        setResultType(operation);
+        setResponse(cached);
+        return;
       const res = await fetch(`/api/ai/${operation}`, {
       if (useBackgroundJob) {
         const res = await fetch('/api/jobs/analyze', {
@@ -496,6 +504,7 @@ function App() {
         signal: controller.signal,
       });
 
+      const data = await res.json().catch(() => null);
       if (controller.signal.aborted || activeRequest.current !== controller) {
         return;
       }
@@ -533,14 +542,18 @@ function App() {
           setAuthRequired(true);
         }
         const detail =
-          typeof data.detail === 'string'
+          typeof data?.detail === 'string'
             ? data.detail
-            : Array.isArray(data.detail)
+            : Array.isArray(data?.detail)
               ? data.detail.map((d) => d.msg).join('; ')
               : `Request failed with status ${res.status}`;
         throw new Error(detail);
       }
 
+      if (!data || typeof data !== 'object') {
+        throw new Error('The API returned an invalid response.');
+      }
+      responseCache.set(cacheKey, data);
       setResult(
         createResultSnapshot({
           ...requestSnapshot,

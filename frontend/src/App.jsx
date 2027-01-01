@@ -175,7 +175,7 @@ function App() {
       </header>
 
       <main className="container">
-        <section className="card" id="operations">
+        <section className="card shadow-md" id="operations">
           <div className="card-header">
             <h2>1. Choose Operation</h2>
           </div>
@@ -184,7 +184,7 @@ function App() {
               <button
                 key={op.id}
                 type="button"
-                className={`op-card ${operation === op.id ? 'active' : ''}`}
+                className={`op-card shadow-sm shadow-interactive ${operation === op.id ? 'active' : ''}`}
                 onClick={() => setOperation(op.id)}
                 aria-pressed={operation === op.id}
               >
@@ -195,7 +195,7 @@ function App() {
           </div>
         </section>
 
-        <section className="card">
+        <section className="card shadow-md">
           <div className="card-header">
             <h2>2. Source Code</h2>
             <div className="controls">
@@ -255,7 +255,7 @@ function App() {
         )}
 
         {response && (
-          <section className="card response" aria-live="polite">
+          <section className="card response shadow-md" aria-live="polite">
             <div className="card-header">
               <div className="response-title">
                 <h2>Result</h2>
@@ -305,7 +305,7 @@ function App() {
                 ) : (
                   <div className="issue-list">
                     {(response.details || []).map((item, index) => (
-                      <div className={`issue-item severity-${item.severity}`} key={index}>
+                      <div className={`issue-item shadow-sm severity-${item.severity}`} key={index}>
                         <div className="issue-meta">
                           <span className="severity-pill">{item.severity.toUpperCase()}</span>
                           {item.line && <span className="line-pill">Line {item.line}</span>}

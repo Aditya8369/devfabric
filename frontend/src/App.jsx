@@ -129,6 +129,7 @@ function App() {
   const [framework, setFramework] = useState('pytest');
   const [operation, setOperation] = useState('explain');
   const [context, setContext] = useState('');
+  const [localOnly, setLocalOnly] = useState(false);
   const [response, setResponse] = useState(null);
   const [resultType, setResultType] = useState(null);
   const [resultSnapshot, setResultSnapshot] = useState(null);
@@ -275,6 +276,7 @@ function App() {
             query: operation,
             context,
             language,
+            local_only: localOnly,
           };
 
     try {
@@ -613,6 +615,14 @@ function App() {
           )}
 
           <div className="action-row">
+            <label className="local-only-toggle">
+              <input
+                type="checkbox"
+                checked={localOnly}
+                onChange={(e) => setLocalOnly(e.target.checked)}
+              />
+              <span>Local analyzer only (keep code off remote LLM)</span>
+            </label>
             {loading && (
               <>
                 <span className="loading-status btn-loading" role="status">

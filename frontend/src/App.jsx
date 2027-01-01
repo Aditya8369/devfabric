@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import './App.css';
+import './scrollbars.css';
 import FeaturesSection from './FeaturesSection';
 import HowItWorks from './HowItWorks';
 import TryItNow from './TryItNow';

@@ -16,6 +16,7 @@ import re
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from typing import Any, Iterable, Optional
 from http import HTTPStatus
 from enum import Enum
 from typing import Any, Optional
@@ -59,6 +60,8 @@ from backend.jobs import (
     JobSubmitRequest,
     create_job_store,
 )
+
+from backend.analyzer import RuleRegistry, default_registry
 
 # Load local .env file if present (does not override existing env vars)
 load_dotenv()
@@ -375,6 +378,7 @@ class TestGenerationResponse(BaseModel):
 class DebugIssue(BaseModel):
     """Structured debugging finding."""
 
+    rule_id: Optional[str] = Field(None, description="Stable identifier of the rule that produced this finding")
     severity: str = Field(..., description="info, warning, or error")
     message: str = Field(..., description="Description of the potential issue")
     line: Optional[int] = Field(None, description="1-indexed line number if available")
@@ -2042,6 +2046,31 @@ def find_bugs(
     query: str,
     context: str,
     language: str = "python",
+    *,
+    registry: Optional[RuleRegistry] = None,
+    rule_ids: Optional[Iterable[str]] = None,
+    exclude_rule_ids: Optional[Iterable[str]] = None,
+) -> tuple[list[DebugIssue], dict[str, Any]]:
+    """Detect potential bugs, anti-patterns, and syntax errors using the rule registry."""
+    active_registry = registry or default_registry
+    findings = active_registry.run(
+        code,
+        language=language,
+        query=query,
+        context=context,
+        rule_ids=rule_ids,
+        exclude_rule_ids=exclude_rule_ids,
+    )
+    details = [
+        DebugIssue(
+            rule_id=finding.rule_id,
+            severity=finding.severity,
+            message=finding.message,
+            line=finding.line,
+            suggestion=finding.suggestion,
+        )
+        for finding in findings
+    ]
     disabled_rules: Optional[list[str]] = None,
 ) -> tuple[list[DebugIssue], dict[str, Any]]:
     """Detect potential bugs, anti-patterns, and syntax errors."""

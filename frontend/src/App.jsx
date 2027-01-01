@@ -1,5 +1,39 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import './App.css';
+import BrandMark from './BrandMark';
+
+const SAMPLE_SNIPPETS = {
+  python: `def fetch_user_scores(users=[]):
+    """Calculate average score for each user."""
+    results = {}
+    for user in users:
+        try:
+            score = eval(user["score_expr"])
+            if score == None:
+                continue
+            print("Processing", user["name"])
+            results[user["name"]] = score
+        except:
+            pass
+    return results`,
+  javascript: `function filterActiveUsers(users) {
+  if (users == null) {
+    console.log("No users provided");
+    return [];
+  }
+  return users.filter((u) => u.active == true);
+}`,
+  typescript: `interface Task {
+  id: number;
+  title: string;
+  done: boolean;
+}
+
+export function getPendingTasks(tasks: Task[]): Task[] {
+  console.log("Filtering pending tasks:", tasks.length);
+  return tasks.filter((task) => !task.done);
+}`,
+};
 import HeroBackdrop from './HeroBackdrop';
 import './interactions.css';
 import './scrollbars.css';
@@ -459,6 +493,7 @@ function App() {
   return (
     <div className="app">
       <header className="hero" id="top">
+        <h1 className="brand-lockup"><BrandMark /> <span>DevFabric</span></h1>
         <HeroBackdrop />
         <div className="hero-content">
           <h1>DevFabric</h1>
@@ -898,6 +933,8 @@ function App() {
       <footer className="footer">
         <div className="footer-inner">
           <div className="footer-brand">
+            <a className="footer-logo brand-lockup" href="#top">
+              <BrandMark /> <span>DevFabric</span>
             <a className="footer-logo transition-interactive interactive-link" href="#top">
               DevFabric
             </a>

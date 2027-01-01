@@ -162,6 +162,7 @@ body {
   cursor: pointer;
   display: flex;
   flex-direction: column;
+  gap: 4px;
   gap: var(--space-1);
   transition: border-color 0.2s, background 0.2s;
   gap: 4px;
@@ -320,11 +321,6 @@ input:focus {
   font-size: var(--text-base);
   font-weight: 600;
   cursor: pointer;
-  transition: background 0.2s;
-}
-
-.btn-primary:hover:not(:disabled) {
-  background: var(--green-hover);
 }
 
 .btn-primary:disabled {
@@ -364,11 +360,6 @@ input:focus {
   font-size: var(--text-sm);
   font-weight: 500;
   cursor: pointer;
-  transition: border-color 0.2s;
-}
-
-.btn-secondary:hover {
-  border-color: var(--accent);
 }
 
 .alert-error {

@@ -1,5 +1,10 @@
 import React, { useState } from 'react';
 import './App.css';
+import {
+  buildMarkdownReport,
+  buildReportFilename,
+  downloadMarkdownFile,
+} from './reportExport';
 
 const SAMPLE_SNIPPETS = {
   python: `def fetch_user_scores(users=[]):
@@ -65,6 +70,7 @@ function App() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [downloaded, setDownloaded] = useState(false);
 
   const selectedOp = OPERATIONS.find((op) => op.id === operation) || OPERATIONS[0];
 
@@ -90,6 +96,7 @@ function App() {
     setError('');
     setResponse(null);
     setCopied(false);
+    setDownloaded(false);
 
     const payload =
       operation === 'generate-tests'
@@ -157,6 +164,29 @@ function App() {
     } catch {
       setError('Could not copy output to clipboard in this browser context.');
     }
+  };
+
+  const handleDownloadMarkdown = () => {
+    if (!response) return;
+    const activeOpId = resultType || operation;
+    const activeOp = OPERATIONS.find((op) => op.id === activeOpId) || selectedOp;
+    const activeLang = response.language || language;
+    const markdown = buildMarkdownReport({
+      operation: activeOpId,
+      operationLabel: activeOp.label,
+      language: activeLang,
+      providerLabel,
+      context,
+      code,
+      response,
+    });
+    const filename = buildReportFilename({
+      operation: activeOpId,
+      language: activeLang,
+    });
+    downloadMarkdownFile(filename, markdown);
+    setDownloaded(true);
+    setTimeout(() => setDownloaded(false), 2000);
   };
 
   const providerLabel =
@@ -261,9 +291,18 @@ function App() {
                 <h2>Result</h2>
                 <span className="provider-badge">{providerLabel}</span>
               </div>
-              <button type="button" className="btn-secondary" onClick={handleCopy}>
-                {copied ? 'Copied!' : 'Copy Output'}
-              </button>
+              <div className="controls">
+                <button type="button" className="btn-secondary" onClick={handleCopy}>
+                  {copied ? 'Copied!' : 'Copy Output'}
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={handleDownloadMarkdown}
+                >
+                  {downloaded ? 'Downloaded!' : 'Download Markdown'}
+                </button>
+              </div>
             </div>
 
             {resultType === 'explain' && (

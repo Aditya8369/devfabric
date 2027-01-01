@@ -109,6 +109,70 @@ def test_debug_javascript_loose_equality():
     assert data["count"] >= 2
 
 
+def test_generate_tests_for_javascript_exported_arrow_functions():
+    code = """
+export const syncAdd = (a, b) => a + b;
+export const asyncFetch = async (id) => await getItem(id);
+export let doubleValue = x => x * 2;
+exports.cjsSync = (x) => x + 1;
+module.exports.cjsAsync = async id => await load(id);
+export function declaredFn(name) { return name; }
+"""
+    response = client.post(
+        "/api/ai/generate-tests",
+        json={"code": code, "language": "javascript", "framework": "jest"},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    joined = "\n".join(data["tests"])
+    assert data["count"] == 6
+    for target in ("syncAdd", "asyncFetch", "doubleValue", "cjsSync", "cjsAsync", "declaredFn"):
+        assert f"describe('{target}'" in joined
+
+
+def test_generate_tests_for_typescript_exported_arrow_functions():
+    code = """
+export const formatPrice = (amount: number, currency = 'USD'): string => `${currency} ${amount}`;
+export const fetchUser = async <T>(id: string): Promise<T> => {
+    return await client.get<T>(id);
+};
+export const typedFn: (x: number) => number = (x) => x * 3;
+"""
+    response = client.post(
+        "/api/ai/generate-tests",
+        json={"code": code, "language": "typescript", "framework": "vitest"},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    joined = "\n".join(data["tests"])
+    assert data["count"] == 3
+    for target in ("formatPrice", "fetchUser", "typedFn"):
+        assert f"describe('{target}'" in joined
+
+
+def test_generate_tests_ignores_unrelated_js_identifiers():
+    code = """
+// export const commentedOut = () => 1;
+const fakeInString = "export const fakeFn = () => 2;";
+const total = (1 + 2) * 3;
+const doubled = items.map(x => x * 2);
+export const CONFIG = { timeout: 1000 };
+export const { a, b } = CONFIG;
+export { total };
+export const validTarget = (x) => x + 1;
+"""
+    response = client.post(
+        "/api/ai/generate-tests",
+        json={"code": code, "language": "javascript", "framework": "jest"},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["count"] == 1
+    assert "describe('validTarget'" in data["tests"][0]
+    for non_target in ("commentedOut", "fakeInString", "fakeFn", "total", "doubled", "CONFIG", "items", "x"):
+        assert f"describe('{non_target}'" not in data["tests"][0]
+
+
 def test_capabilities_endpoint_matches_validation_and_routes():
     response = client.get("/api/ai/capabilities")
     assert response.status_code == 200
@@ -119,7 +183,7 @@ def test_capabilities_endpoint_matches_validation_and_routes():
     assert data["max_code_length"] > 0
 
     operation_ids = {op["id"] for op in data["operations"]}
-    assert operation_ids == {"explain", "generate-tests", "debug"}
+    assert operation_ids == {"explain", "generate-tests", "debug", "analyze-project"}
 
     root_endpoints = client.get("/").json()["endpoints"]
     assert root_endpoints["capabilities"] == "/api/ai/capabilities"
@@ -169,6 +233,99 @@ def test_generate_tests_defaults_framework_by_language():
     )
     assert res.status_code == 200
     assert res.json()["framework"] == "jest"
+
+
+def test_generate_tests_handles_multiline_ts_unicode_class_boundary_and_newlines():
+    import time
+
+    code = """
+class EmptyClass {}
+export const afterClass = () => 1;
+export const multilineReturn = (x: number):
+number => x;
+const multilineVarType:
+(x: number) => number = x => x;
+export function 加(a, b) { return a + b; }
+export const π = (x) => x;
+"""
+    response = client.post(
+        "/api/ai/generate-tests",
+        json={"code": code, "language": "typescript", "framework": "vitest"},
+    )
+    assert response.status_code == 200
+    joined = "\n".join(response.json()["tests"])
+    for target in ("afterClass", "multilineReturn", "multilineVarType", "加", "π"):
+        assert f"describe('{target}'" in joined
+
+    newline_heavy = "/*" + "\n" * 8000 + "*/\nconsole.log(1);"
+    start = time.monotonic()
+    perf_res = client.post(
+        "/api/ai/generate-tests",
+        json={"code": newline_heavy, "language": "javascript", "framework": "jest"},
+    )
+    elapsed = time.monotonic() - start
+    assert perf_res.status_code == 200
+    assert elapsed < 1.0
+
+
+def test_generate_tests_handles_grouped_arrows_regex_quotes_and_unfinished_annotations():
+    import time
+
+    code = """
+export const grouped = ((x) => x);
+export const
+splitDecl = () => 1;
+const quote = /'/;
+function afterRegex() { return 1; }
+"""
+    response = client.post(
+        "/api/ai/generate-tests",
+        json={"code": code, "language": "javascript", "framework": "jest"},
+    )
+    assert response.status_code == 200
+    joined = "\n".join(response.json()["tests"])
+    for target in ("grouped", "splitDecl", "afterRegex"):
+        assert f"describe('{target}'" in joined
+
+    for bad_input in ("const a:\n" * 1000, "const a = (): T\n" * 1000):
+        start = time.monotonic()
+        res = client.post(
+            "/api/ai/generate-tests",
+            json={"code": bad_input, "language": "typescript", "framework": "vitest"},
+        )
+        assert res.status_code == 200
+        assert (time.monotonic() - start) < 1.0
+
+
+def test_generate_tests_handles_nested_parens_constraints_nested_decls_and_division():
+    import time
+
+    code = """
+export const result = ((x) => x)(1);
+export const comma = ((x) => x, 123);
+export const withConstraint = <T extends (a: number) => void>(x: T) => x;
+export const withNestedDefault = (x = (() => { const y = 1; return y; })()) => x;
+const of = 10; const ratio = of / 2; const objRatio = {} / 2; export const real = () => 1;
+"""
+    response = client.post(
+        "/api/ai/generate-tests",
+        json={"code": code, "language": "typescript", "framework": "vitest"},
+    )
+    assert response.status_code == 200
+    joined = "\n".join(response.json()["tests"])
+    for target in ("withConstraint", "withNestedDefault", "real"):
+        assert f"describe('{target}'" in joined
+    for non_target in ("result", "comma", "ratio", "objRatio"):
+        assert f"describe('{non_target}'" not in joined
+
+    nested_parens = "const f = " + "(" * 8000 + "x" + ")" * 8000 + ";"
+    start = time.monotonic()
+    perf_res = client.post(
+        "/api/ai/generate-tests",
+        json={"code": nested_parens, "language": "javascript", "framework": "jest"},
+    )
+    assert perf_res.status_code == 200
+    assert (time.monotonic() - start) < 1.0
 
 
 def test_generate_tests_unittest_emits_testcase_and_isolated_async():

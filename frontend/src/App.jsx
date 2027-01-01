@@ -230,7 +230,7 @@ function App() {
         setLoading(false);
       }
     }
-  }, []);
+  }, [framework]);
 
   useEffect(() => {
     if (!liveAnalysis || !code.trim()) return undefined;

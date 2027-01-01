@@ -136,6 +136,57 @@ Open `http://localhost:3000` to use DevFabric. The API runs at `http://127.0.0.1
 
 The API accepts Python, JavaScript, and TypeScript code. See `/docs` for request and response schemas.
 
+## Test-generation response
+
+This request to `POST /api/ai/generate-tests`:
+
+```json
+{
+  "code": "def add(a, b):\n    return a + b\n",
+  "language": "python",
+  "framework": "pytest"
+}
+```
+
+returns the following from the local analyzer (no LLM provider configured):
+
+```json
+{
+  "tests": [
+    "def test_add_happy_path():\n    # Arrange\n    # TODO: Replace placeholder inputs (a=None, b=None)\n    # Act\n    # result = add(a, b)\n    # Assert\n    assert True  # TODO: assert expected result\n\ndef test_add_edge_case():\n    # TODO: Verify behavior on empty, boundary, or invalid inputs\n    assert True"
+  ],
+  "count": 1,
+  "language": "python",
+  "framework": "pytest",
+  "metadata": {
+    "provider": "local-analyzer",
+    "code_length": 32
+  }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `tests` | List of text snippets. |
+| `count` | Length of `tests`, not the number of test functions or cases. Above, one snippet holds two test functions. |
+| `language` | The requested language in lowercase (default `python`). |
+| `framework` | The requested framework in lowercase (default `pytest`). It is a label and is not validated: local Python templates are always pytest-style, and local templates for other languages always use Jest-style `describe`/`it`. |
+| `metadata.provider` | `local-analyzer` or `openai-compatible`. |
+| `metadata.model` | Configured model name. Present only with `openai-compatible`. |
+| `metadata.provider_error` | Error text from a failed provider call. Present only when the request fell back to `local-analyzer`. |
+| `metadata.code_length` | Number of characters in the submitted code. |
+
+How many snippets you get depends on who generated them:
+
+- **Local, Python:** one per top-level function or class. Methods do not get their own snippets.
+- **Local, other languages:** one per `function name` or `const name = (...)` match, up to six.
+- **Local, nothing to generate:** if no match is found or Python code has a syntax error, `tests` holds an explanatory comment and `count` is `1`.
+- **LLM provider:** the whole reply is a single string, so `count` is `1` even if it contains several tests.
+
+### Review snippets before running them
+
+Locally generated snippets are templates, not guaranteed runnable tests. The example above does not import `add`, its call is commented out, and `assert True` passes without checking anything. Add imports, real inputs, the call and meaningful assertions. Templates for `async` functions also need async test support such as `pytest-asyncio`. Review LLM output too before running it.
+
 ## Optional backend environment variables
 
 | Variable | Default | Purpose |

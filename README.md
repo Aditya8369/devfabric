@@ -150,10 +150,13 @@ Open `http://localhost:3000` to use DevFabric. The API runs at `http://127.0.0.1
 | `GET` | `/api/health` | Health and version information |
 | `GET` | `/api/ai/capabilities` | Supported languages, operations, and test frameworks |
 | `POST` | `/api/ai/explain` | Explain code and return quality suggestions |
+| `POST` | `/api/ai/explain/stream` | Stream explanation text as server-sent events |
 | `POST` | `/api/ai/debug` | Report selected potential issues |
 | `POST` | `/api/ai/generate-tests` | Generate test snippets |
 
 The API accepts Python, JavaScript, and TypeScript code. See `/docs` for request and response schemas.
+
+Enable **Stream explanations** in the dashboard to receive provider output progressively. The streaming endpoint accepts the same request as `/api/ai/explain` and emits `delta` events with a `text` field, followed by a `result` event containing the full JSON response. Closing the request cancels the provider connection. If the provider is unavailable or its stream ends early, the final result replaces any partial text with the local analysis. The regular JSON endpoint remains available.
 
 ### Try the API with curl
 

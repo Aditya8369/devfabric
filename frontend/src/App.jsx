@@ -1,5 +1,14 @@
 import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import './App.css';
+import {
+  createResultSnapshot,
+  formatChangedFields,
+  getChangedRequestFields,
+} from './resultState';
+import React, { useCallback, useEffect, useState } from 'react';
+import './App.css';
+import BrandMark from './BrandMark';
 
 const SAMPLE_SNIPPETS = {
   python: `def fetch_user_scores(users=[]):
@@ -33,6 +42,17 @@ export function getPendingTasks(tasks: Task[]): Task[] {
   return tasks.filter((task) => !task.done);
 }`,
 };
+import HeroBackdrop from './HeroBackdrop';
+import './interactions.css';
+import './scrollbars.css';
+import FeaturesSection from './FeaturesSection';
+import HowItWorks from './HowItWorks';
+import TryItNow from './TryItNow';
+import QuickStart from './QuickStart';
+import ResultsComparison from './ResultsComparison';
+import KeyboardShortcuts, { ANALYZE_SHORTCUT, ShortcutBadge, ShortcutTooltip } from './KeyboardShortcuts';
+
+import { CODE_EXAMPLES, EXAMPLE_CATEGORIES } from './codeExamples';
 
 const OPERATIONS = [
   {
@@ -55,13 +75,71 @@ const OPERATIONS = [
   },
 ];
 
+const TEST_FRAMEWORKS = {
+  python: [
+    { value: 'pytest', label: 'pytest' },
+    { value: 'unittest', label: 'unittest' },
+  ],
+  javascript: [
+    { value: 'jest', label: 'Jest' },
+    { value: 'vitest', label: 'Vitest' },
+    { value: 'mocha', label: 'Mocha' },
+  ],
+  typescript: [
+    { value: 'jest', label: 'Jest' },
+    { value: 'vitest', label: 'Vitest' },
+    { value: 'mocha', label: 'Mocha' },
+  ],
+};
+
+function formatFallbackDetail(detail) {
+  if (typeof detail !== 'string') return '';
+  const cleaned = detail
+    .replace(/https?:\/\/\S+/gi, '[redacted-url]')
+    .replace(/\bBearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [redacted]')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  return cleaned.length > 160 ? `${cleaned.slice(0, 157)}...` : cleaned;
+}
+
 function App() {
-  const [code, setCode] = useState(SAMPLE_SNIPPETS.python);
+  const [code, setCode] = useState(CODE_EXAMPLES[0].code);
   const [language, setLanguage] = useState('python');
+  const [exampleId, setExampleId] = useState('');
+  const [code, setCode] = useState(SAMPLE_SNIPPETS.python);
+  const [submittedCode, setSubmittedCode] = useState('');
+  const [language, setLanguage] = useState('python');
+  const [framework, setFramework] = useState('pytest');
   const [operation, setOperation] = useState('explain');
   const [context, setContext] = useState('');
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const copyTimeoutRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimeoutRef.current) {
+        clearTimeout(copyTimeoutRef.current);
+      }
+    };
+  }, []);
+
+  const resetCopied = () => {
+    if (copyTimeoutRef.current) {
+      clearTimeout(copyTimeoutRef.current);
+      copyTimeoutRef.current = null;
+    }
+    setCopied(false);
+  };
+  const [localOnly, setLocalOnly] = useState(false);
   const [response, setResponse] = useState(null);
+  const [analyzedCode, setAnalyzedCode] = useState('');
   const [resultType, setResultType] = useState(null);
+  const [resultSnapshot, setResultSnapshot] = useState(null);
+  const [selectedFindingIndex, setSelectedFindingIndex] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -101,14 +179,121 @@ function App() {
       // Ignore storage errors in restricted browser contexts.
     }
   };
+  const [history, setHistory] = useState(readHistory);
+  const [storageWarning, setStorageWarning] = useState('');
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(HISTORY_KEY, JSON.stringify(history));
+      setStorageWarning('');
+    } catch {
+      setStorageWarning('Browser storage is unavailable or full. History may not persist.');
+    }
+  }, [history]);
+
+  const openHistory = (entry) => {
+    setCode(entry.code);
+    setLanguage(entry.language);
+    setOperation(entry.operation);
+    setContext(entry.context);
+    setResultType(entry.operation);
+    setResponse(entry.response);
+    setError('');
+    setCopied(false);
+  };
+  const [downloaded, setDownloaded] = useState(false);
+  const [liveAnalysis, setLiveAnalysis] = useState(false);
+  const [streaming, setStreaming] = useState(false);
+  const [streamActive, setStreamActive] = useState(false);
+  const activeRequest = useRef(null);
+  const pendingLive = useRef(null);
+
+  const sourceLineRefs = useRef({});
+  const findingButtonRefs = useRef([]);
 
   const selectedOp = OPERATIONS.find((op) => op.id === operation) || OPERATIONS[0];
+  const changedFields = getChangedRequestFields(result, {
+    operation,
+    language,
+    code,
+    context,
+  });
+  const isResultOutdated = changedFields.length > 0;
+
+  const handleOperationChange = (nextOperation) => {
+    setOperation(nextOperation);
+    setError('');
+  };
+
+  const submittedLines = useMemo(
+    () => splitSourceLines(submittedCode),
+    [submittedCode]
+  );
+
+  const debugDetails = useMemo(
+    () =>
+      resultType === 'debug' && Array.isArray(response?.details)
+        ? response.details
+        : [],
+    [resultType, response]
+  );
+
+  const reportedLineSet = useMemo(() => {
+    const lines = new Set();
+    for (const item of debugDetails) {
+      const validLine = resolveValidLineNumber(item?.line, submittedLines.length);
+      if (validLine !== null) {
+        lines.add(validLine);
+      }
+    }
+    return lines;
+  }, [debugDetails, submittedLines.length]);
+
+  const selectedFinding =
+    selectedFindingIndex !== null && debugDetails[selectedFindingIndex]
+      ? debugDetails[selectedFindingIndex]
+      : null;
+
+  const highlightedLine = selectedFinding
+    ? resolveValidLineNumber(selectedFinding.line, submittedLines.length)
+    : null;
+
+  useEffect(() => {
+    if (highlightedLine === null) {
+      return;
+    }
+    const lineElement = sourceLineRefs.current[highlightedLine];
+    if (lineElement && typeof lineElement.scrollIntoView === 'function') {
+      lineElement.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+  }, [highlightedLine, selectedFindingIndex]);
+  const cancelInFlightRequest = useCallback(() => {
+    pendingLive.current?.cancel();
+    if (activeRequest.current) {
+      activeRequest.current.abort();
+      activeRequest.current = null;
+    }
+    setLoading(false);
+    setStreamActive(false);
+    setError('');
+  }, []);
 
   const handleLanguageChange = (e) => {
     const nextLang = e.target.value;
+    cancelInFlightRequest();
     setLanguage(nextLang);
-    setResponse(null);
     setError('');
+  };
+
+  const handleCodeChange = (e) => {
+    setCode(e.target.value);
+    if (error) {
+      setError('');
+    }
+  };
+
+  const handleContextChange = (e) => {
+    setContext(e.target.value);
   };
 
   const handleLoadSample = () => {
@@ -116,29 +301,89 @@ function App() {
     setError('');
   };
 
+  const handleClearResult = () => {
+    setResult(null);
+    resetCopied();
+  };
+
   const handleAnalyze = async () => {
+    setExampleId('');
+    const availableFrameworks = TEST_FRAMEWORKS[nextLang] || TEST_FRAMEWORKS.python;
+    if (!availableFrameworks.some((fw) => fw.value === framework)) {
+      setFramework(availableFrameworks[0].value);
+    }
+    setResponse(null);
+    setResultSnapshot(null);
+    setSubmittedCode('');
+    setSelectedFindingIndex(null);
+    setError('');
+  };
+
+  const handleExampleChange = (event) => {
+    const example = CODE_EXAMPLES.find((item) => item.id === event.target.value);
+    if (!example) return;
+    if (code.trim() && !CODE_EXAMPLES.some((item) => item.code === code) &&
+      !window.confirm('Replace your edited code with this example?')) return;
+    setCode(example.code);
+    setExampleId(example.id);
+    setResponse(null);
+    setError('');
+  };
+
+  const handleAnalyze = useCallback(async () => {
     if (!code.trim()) {
+      cancelInFlightRequest();
       setError('Please paste or load a code snippet before running DevFabric.');
       return;
     }
 
+    const requestSnapshot = {
+      operation: selectedOp.id,
+      operationLabel: selectedOp.label,
+      language,
+      code,
+      context,
+    };
+
+    setLoading(true);
+    setError('');
+    setResult(null);
+    resetCopied();
+    activeRequest.current?.abort();
+    activeRequest.current = controller;
+    const opConfig = OPERATIONS.find((op) => op.id === operation) || OPERATIONS[0];
     setLoading(true);
     setError('');
     setResponse(null);
+    setResultSnapshot(null);
+    setSelectedFindingIndex(null);
+    sourceLineRefs.current = {};
+    findingButtonRefs.current = [];
     setCopied(false);
+    setDownloaded(false);
 
     const payload =
-      operation === 'generate-tests'
+      requestSnapshot.operation === 'generate-tests'
         ? {
+            code: requestSnapshot.code,
+            language: requestSnapshot.language,
+            framework: requestSnapshot.language === 'python' ? 'pytest' : 'jest',
+          }
+        : {
+            code: requestSnapshot.code,
+            query: requestSnapshot.operation,
+            context: requestSnapshot.context,
+            language: requestSnapshot.language,
             code,
             language,
-            framework: language === 'python' ? 'pytest' : 'jest',
+            framework: targetFramework,
           }
         : {
             code,
             query: operation,
             context,
             language,
+            local_only: localOnly,
           };
 
     try {
@@ -148,12 +393,45 @@ function App() {
       }
 
       const res = await fetch(selectedOp.endpoint, {
+      const useStream = streaming && operation === 'explain';
+      setStreamActive(useStream);
+      const res = await fetch(useStream ? '/api/ai/explain/stream' : opConfig.endpoint, {
         method: 'POST',
         headers,
         body: JSON.stringify(payload),
+        signal: controller.signal,
       });
 
+      if (controller.signal.aborted || activeRequest.current !== controller) {
+        return;
+      }
+
+      if (res.ok && useStream) {
+        let complete = false;
+        let partial = '';
+        await readEventStream(res, (event, data) => {
+          if (controller.signal.aborted || activeRequest.current !== controller) return;
+          if (event === 'delta') {
+            partial += data.text;
+            setResultType('explain');
+            setResponse({ analysis: partial, suggestions: [], metadata: { provider: 'openai-compatible' } });
+          } else if (event === 'result') {
+            complete = true;
+            setResultType('explain');
+            setResponse(data);
+          }
+        });
+        if (controller.signal.aborted || activeRequest.current !== controller) {
+          return;
+        }
+        if (!complete) throw new Error('Analysis stream ended before completion.');
+        return;
+      }
       const data = await res.json().catch(() => ({}));
+
+      if (controller.signal.aborted || activeRequest.current !== controller) {
+        return;
+      }
 
       if (!res.ok) {
         if (res.status === 401) {
@@ -168,27 +446,135 @@ function App() {
         throw new Error(detail);
       }
 
+      setResult(
+        createResultSnapshot({
+          ...requestSnapshot,
+          data,
+        })
+      );
       setResultType(operation);
+      setAnalyzedCode(code);
       setResponse(data);
+      const timestamp = new Date().toISOString();
+      const entry = {
+        id: `${timestamp}-${Math.random().toString(36).slice(2)}`,
+        timestamp, operation, language, context, code, response: data,
+      };
+      setHistory(previous => [entry, ...previous].slice(0, HISTORY_LIMIT));
+      if (!controller.signal.aborted && activeRequest.current === controller) {
+        setSubmittedCode(code);
+        setResultType(operation);
+        setResultSnapshot({ code, context, language });
+        setResponse(data);
+      }
     } catch (err) {
+      if (
+        err?.name === 'AbortError' ||
+        controller.signal.aborted ||
+        activeRequest.current !== controller
+      ) {
+        return;
+      }
+      if (streaming && operation === 'explain') setResponse(null);
       setError(
         err.message ||
           'Unable to reach the DevFabric API. Make sure the backend server is running.'
       );
     } finally {
-      setLoading(false);
+      if (activeRequest.current === controller) {
+        activeRequest.current = null;
+        setLoading(false);
+        setStreamActive(false);
+      }
     }
+  }, [streaming]);
+  }, [cancelInFlightRequest, streaming]);
+
+  useEffect(() => {
+    if (!liveAnalysis || !code.trim()) return undefined;
+    let controller;
+    const schedule = debounce(() => {
+      controller = new AbortController();
+      runAnalysis({ code, language, operation, context, framework }, controller);
+    }, 400);
+    pendingLive.current = schedule;
+    schedule();
+    return () => {
+      schedule.cancel();
+      controller?.abort();
+      if (pendingLive.current === schedule) pendingLive.current = null;
+    };
+  }, [liveAnalysis, code, language, operation, context, framework, runAnalysis]);
+
+  useEffect(() => () => {
+    activeRequest.current?.abort();
+    activeRequest.current = null;
+  }, []);
+
+  const handleAnalyze = () => {
+    pendingLive.current?.cancel();
+    runAnalysis({ code, language, operation, context, framework });
   };
 
+  const handleSelectFinding = (index) => {
+    setSelectedFindingIndex((prev) => (prev === index ? null : index));
+  };
+
+  const handleFindingKeyDown = (e, index) => {
+    if (debugDetails.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      const nextIndex = (index + 1) % debugDetails.length;
+      findingButtonRefs.current[nextIndex]?.focus();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      const prevIndex = (index - 1 + debugDetails.length) % debugDetails.length;
+      findingButtonRefs.current[prevIndex]?.focus();
+    }
+  }, [code, context, language, operation, selectedOp]);
+
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey) ||
+        event.altKey || event.shiftKey || event.repeat || event.isComposing ||
+        document.querySelector('dialog[open]')) return;
+      event.preventDefault();
+      if (!loading) handleAnalyze();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleAnalyze, loading]);
+
   const getCopyText = () => {
-    if (!response) return '';
-    if (resultType === 'explain') {
-      return response.analysis || '';
+    if (!result?.data) return '';
+    if (result.operation === 'explain') {
+      return result.data.analysis || '';
     }
-    if (resultType === 'generate-tests') {
-      return (response.tests || []).join('\n\n');
+    if (result.operation === 'generate-tests') {
+      return (result.data.tests || []).join('\n\n');
     }
-    return (response.issues || []).join('\n');
+    return (result.data.issues || []).join('\n');
+  };
+
+  const getTestFilename = (lang) => {
+    if (lang === 'python') return 'test_generated.py';
+    if (lang === 'typescript') return 'generated.test.ts';
+    if (lang === 'javascript') return 'generated.test.js';
+    return 'generated_tests.txt';
+  };
+
+  const handleDownloadTests = () => {
+    const text = (response?.tests || []).join('\n\n');
+    if (!text) return;
+    const blob = new Blob([`${text}\n`], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = getTestFilename(response.language || language);
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
   };
 
   const handleCopy = async () => {
@@ -196,30 +582,117 @@ function App() {
     if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
+      resetCopied();
       setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      copyTimeoutRef.current = setTimeout(() => {
+        setCopied(false);
+        copyTimeoutRef.current = null;
+      }, 2000);
     } catch {
       setError('Could not copy output to clipboard in this browser context.');
     }
   };
 
+  const handleDownloadMarkdown = () => {
+    if (!response) return;
+    const activeOpId = resultType || operation;
+    const activeOp = OPERATIONS.find((op) => op.id === activeOpId) || selectedOp;
+    const activeLang = response.language || resultSnapshot?.language || language;
+    const markdown = buildMarkdownReport({
+      operation: activeOpId,
+      operationLabel: activeOp.label,
+      language: activeLang,
+      providerLabel,
+      context: resultSnapshot?.context ?? context,
+      code: resultSnapshot?.code ?? code,
+      response,
+    });
+    const filename = buildReportFilename({
+      operation: activeOpId,
+      language: activeLang,
+    });
+    downloadMarkdownFile(filename, markdown);
+    setDownloaded(true);
+    setTimeout(() => setDownloaded(false), 2000);
+  };
+
   const providerLabel =
+    result?.data?.metadata?.provider === 'openai-compatible'
+      ? `LLM: ${result.data.metadata.model || 'OpenAI-compatible'}`
     response?.metadata?.provider === 'openai-compatible'
       ? `LLM: ${response.metadata.model || 'OpenAI-compatible'}`
+  const isOpenAIProvider = response?.metadata?.provider === 'openai-compatible';
+  const fallbackDetail = !isOpenAIProvider
+    ? formatFallbackDetail(response?.metadata?.provider_error)
+    : '';
+  const isFallback =
+    !isOpenAIProvider && Boolean(response?.metadata?.fallback || fallbackDetail);
+
+  const providerLabel = isOpenAIProvider
+    ? `LLM: ${response.metadata.model || 'OpenAI-compatible'}`
+    : isFallback
+      ? 'Local Static Analyzer (Fallback)'
       : 'Local Static Analyzer';
 
   return (
     <div className="app">
       <header className="hero" id="top">
+        <h1 className="brand-lockup"><BrandMark /> <span>DevFabric</span></h1>
+        <HeroBackdrop />
+        <div className="hero-content">
+          <h1>DevFabric</h1>
+          <p className="subtitle">
+            Open-source AI-powered Developer Experience Platform for code understanding,
+            debugging, automated test generation, and code quality checks.
+          </p>
+        </div>
+        <picture className="hero-mark">
+          <source
+            type="image/webp"
+            srcSet={`${process.env.PUBLIC_URL || ''}/images/devfabric-mark-96.webp 96w, ${process.env.PUBLIC_URL || ''}/images/devfabric-mark-192.webp 192w`}
+            sizes="48px"
+          />
+          <img
+            src={`${process.env.PUBLIC_URL || ''}/images/devfabric-mark-96.png`}
+            srcSet={`${process.env.PUBLIC_URL || ''}/images/devfabric-mark-96.png 96w, ${process.env.PUBLIC_URL || ''}/images/devfabric-mark-192.png 192w`}
+            sizes="48px"
+            width="48"
+            height="48"
+            alt=""
+            decoding="async"
+          />
+        </picture>
         <h1>DevFabric</h1>
         <p className="subtitle">
           Open-source AI-powered Developer Experience Platform for code understanding,
           debugging, automated test generation, and code quality checks.
         </p>
+        <QuickStart />
+        <KeyboardShortcuts />
       </header>
 
+      <div className="workspace-layout">
+      <AnalysisHistory
+        entries={history}
+        onOpen={openHistory}
+        onClear={() => setHistory([])}
+        loading={loading}
+        storageWarning={storageWarning}
+      />
       <main className="container">
+        <FeaturesSection
+          onSelect={(id) => {
+            setOperation(id);
+            const button = document.getElementById(`operation-${id}`);
+            button?.focus({ preventScroll: true });
+            const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+            button?.scrollIntoView?.({ behavior: reduced ? 'auto' : 'smooth', block: 'center' });
+          }}
+        />
+        <HowItWorks />
         <section className="card" id="operations">
+        <section className="card" id="operations" tabIndex={-1} aria-label="Choose operation">
+        <section className="card shadow-md" id="operations">
           <div className="card-header">
             <h2>1. Choose Operation</h2>
           </div>
@@ -227,8 +700,12 @@ function App() {
             {OPERATIONS.map((op) => (
               <button
                 key={op.id}
+                id={`operation-${op.id}`}
                 type="button"
                 className={`op-card ${operation === op.id ? 'active' : ''}`}
+                onClick={() => handleOperationChange(op.id)}
+                className={`op-card transition-interactive hover-lift ${operation === op.id ? 'active' : ''}`}
+                className={`op-card shadow-sm shadow-interactive ${operation === op.id ? 'active' : ''}`}
                 onClick={() => setOperation(op.id)}
                 aria-pressed={operation === op.id}
               >
@@ -239,11 +716,12 @@ function App() {
           </div>
         </section>
 
-        <section className="card">
+        <section className="card shadow-md">
           <div className="card-header">
             <h2>2. Source Code</h2>
             <div className="controls">
               <select
+                className="transition-interactive"
                 aria-label="Programming language"
                 value={language}
                 onChange={handleLanguageChange}
@@ -252,6 +730,36 @@ function App() {
                 <option value="javascript">JavaScript</option>
                 <option value="typescript">TypeScript</option>
               </select>
+              <button type="button" className="btn-secondary transition-interactive hover-press" onClick={handleLoadSample}>
+              <select
+                aria-label="Code examples"
+                value={exampleId}
+                onChange={handleExampleChange}
+              >
+                <option value="" disabled>Code Examples</option>
+                {EXAMPLE_CATEGORIES.map((category) => (
+                  <optgroup key={category} label={category}>
+                    {CODE_EXAMPLES.filter((item) =>
+                      item.language === language && item.category === category
+                    ).map((item) => (
+                      <option key={item.id} value={item.id}>{item.name}</option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+              {operation === 'generate-tests' && (
+                <select
+                  aria-label="Test framework"
+                  value={framework}
+                  onChange={(e) => setFramework(e.target.value)}
+                >
+                  {(TEST_FRAMEWORKS[language] || TEST_FRAMEWORKS.python).map((fw) => (
+                    <option key={fw.value} value={fw.value}>
+                      {fw.label}
+                    </option>
+                  ))}
+                </select>
+              )}
               <button type="button" className="btn-secondary" onClick={handleLoadSample}>
                 Load Sample
               </button>
@@ -259,22 +767,37 @@ function App() {
           </div>
 
           <textarea
+            className="transition-interactive"
             aria-label="Code to analyze"
             value={code}
-            onChange={(e) => setCode(e.target.value)}
+            onChange={handleCodeChange}
+            onChange={(e) => { setCode(e.target.value); setExampleId(''); }}
             placeholder="Paste your source code here..."
             rows={12}
             spellCheck={false}
           />
 
+          <label className="live-analysis-option">
+            <input type="checkbox" checked={liveAnalysis} onChange={e => setLiveAnalysis(e.target.checked)} />
+            Live analysis
+          </label>
+          <p className="live-analysis-note">
+            When enabled, code is sent for analysis after you pause typing.
+          </p>
+          <label className="live-analysis-option">
+            <input type="checkbox" checked={streaming} onChange={e => setStreaming(e.target.checked)} />
+            Stream explanations
+          </label>
+
           {operation !== 'generate-tests' && (
             <div className="context-row">
               <label htmlFor="context-input">Optional context</label>
               <input
+                className="transition-interactive"
                 id="context-input"
                 type="text"
                 value={context}
-                onChange={(e) => setContext(e.target.value)}
+                onChange={handleContextChange}
                 placeholder="e.g., FastAPI route handler, homework helper, performance review..."
               />
             </div>
@@ -297,12 +820,25 @@ function App() {
           <div className="action-row">
             <button
               type="button"
-              className="btn-primary"
+              className="btn-primary transition-interactive hover-press"
               onClick={handleAnalyze}
               disabled={loading}
             >
               {loading ? 'Analyzing...' : `Run ${selectedOp.label}`}
             </button>
+            <ShortcutTooltip id="analyze-shortcut-tip" text={`Run with ${ANALYZE_SHORTCUT}`}>
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={handleAnalyze}
+                disabled={loading}
+                aria-describedby="analyze-shortcut-tip"
+                aria-keyshortcuts="Control+Enter Meta+Enter"
+              >
+                {loading ? 'Analyzing...' : `Run ${selectedOp.label}`}
+                {!loading && <ShortcutBadge>{ANALYZE_SHORTCUT}</ShortcutBadge>}
+              </button>
+            </ShortcutTooltip>
           </div>
         </section>
 
@@ -312,26 +848,135 @@ function App() {
           </div>
         )}
 
-        {response && (
-          <section className="card response" aria-live="polite">
+        {result && (
+          <section
+            className={`card response ${isResultOutdated ? 'is-outdated' : ''}`}
+            aria-live="polite"
+            data-result-operation={result.operation}
+          >
             <div className="card-header">
               <div className="response-title">
                 <h2>Result</h2>
+                <span className="origin-badge">
+                  {result.operationLabel} &middot; {result.languageLabel}
+                </span>
                 <span className="provider-badge">{providerLabel}</span>
+                {isResultOutdated && (
+                  <span className="stale-badge">Outdated</span>
+                )}
               </div>
-              <button type="button" className="btn-secondary" onClick={handleCopy}>
+              <div className="controls">
+                <button type="button" className="btn-secondary" onClick={handleCopy}>
+                  {copied ? 'Copied!' : 'Copy Output'}
+                </button>
+                <button type="button" className="btn-secondary" onClick={handleClearResult}>
+                  Clear Result
+                </button>
+              </div>
+            </div>
+
+            {isResultOutdated && (
+              <div className="alert-outdated" role="status">
+                Showing previous <strong>{result.operationLabel}</strong> ({result.languageLabel})
+                result. Changed since last run: {formatChangedFields(changedFields)}. Run{' '}
+                <strong>{selectedOp.label}</strong> to update.
+              </div>
+            )}
+
+            {result.operation === 'explain' && (
+              <>
+                <pre className="output-block">{result.data.analysis}</pre>
+                {Array.isArray(result.data.suggestions) && result.data.suggestions.length > 0 && (
+        {streamActive && (
+          <button type="button" className="btn-secondary" onClick={() => {
+            activeRequest.current?.abort();
+            activeRequest.current = null;
+            setLoading(false);
+            setStreamActive(false);
+            setResponse(null);
+          }}>Cancel stream</button>
+        )}
+        {loading && !response && (
+          <section
+            className="card response skeleton-card"
+            aria-busy="true"
+            aria-label="Loading analysis result"
+          >
+            <div className="card-header">
+              <div className="response-title">
+                <div className="skeleton skeleton-title" />
+                <div className="skeleton skeleton-badge" />
+              </div>
+              <div className="skeleton skeleton-btn" />
+            </div>
+            <div className="skeleton-body">
+              <div className="skeleton skeleton-line skeleton-line-full" />
+              <div className="skeleton skeleton-line skeleton-line-long" />
+              <div className="skeleton skeleton-line skeleton-line-medium" />
+              <div className="skeleton skeleton-line skeleton-line-short" />
+            </div>
+          </section>
+        )}
+
+        {response && (
+          <ResultsBoundary>
+            <Suspense fallback={<p className="card" role="status">Loading results...</p>}>
+              <ResultsPanel response={response} resultType={resultType} onError={setError} />
+            </Suspense>
+          </ResultsBoundary>
+          <section className="card response shadow-md" aria-live="polite">
+            <div className="card-header">
+              <div className="response-title">
+                <h2>Result</h2>
+                <span
+                  className={`provider-badge ${isFallback ? 'provider-badge-fallback' : ''}`}
+                >
+                  {providerLabel}
+                </span>
+              </div>
+              <div className="response-actions">
+                {resultType === 'generate-tests' && (response.tests || []).length > 0 && (
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={handleDownloadTests}
+                  >
+                    Download Tests
+                  </button>
+                )}
+                <button type="button" className="btn-secondary" onClick={handleCopy}>
+                  {copied ? 'Copied!' : 'Copy Output'}
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={handleDownloadMarkdown}
+                >
+                  {downloaded ? 'Downloaded!' : 'Download Markdown'}
+                </button>
+              </div>
+              <button type="button" className="btn-secondary transition-interactive hover-press" onClick={handleCopy}>
                 {copied ? 'Copied!' : 'Copy Output'}
               </button>
             </div>
 
+            {isFallback && (
+              <div className="fallback-notice" role="status">
+                <strong>Provider fallback:</strong>{' '}
+                {fallbackDetail ||
+                  'Configured provider was not used; fell back to local static analysis.'}
+              </div>
+            )}
+
             {resultType === 'explain' && (
               <>
                 <pre className="output-block">{response.analysis}</pre>
+                <ResultsComparison before={analyzedCode} after={response.revised_code} />
                 {Array.isArray(response.suggestions) && response.suggestions.length > 0 && (
                   <div className="suggestions">
                     <h3>Code Quality Suggestions</h3>
                     <ul>
-                      {response.suggestions.map((suggestion, index) => (
+                      {result.data.suggestions.map((suggestion, index) => (
                         <li key={index}>{suggestion}</li>
                       ))}
                     </ul>
@@ -340,13 +985,13 @@ function App() {
               </>
             )}
 
-            {resultType === 'generate-tests' && (
+            {result.operation === 'generate-tests' && (
               <>
                 <p className="result-meta">
-                  Generated <strong>{response.count}</strong> {response.framework} test block(s)
-                  for {response.language}.
+                  Generated <strong>{result.data.count}</strong> {result.data.framework} test block(s)
+                  for {result.data.language}.
                 </p>
-                {(response.tests || []).map((testCode, index) => (
+                {(result.data.tests || []).map((testCode, index) => (
                   <pre className="output-block" key={index}>
                     {testCode}
                   </pre>
@@ -354,38 +999,149 @@ function App() {
               </>
             )}
 
-            {resultType === 'debug' && (
+            {result.operation === 'debug' && (
               <>
-                {response.count === 0 ? (
+                {result.data.count === 0 ? (
                   <div className="alert-success">
                     No obvious static bugs or anti-patterns detected.
                   </div>
                 ) : (
                   <div className="issue-list">
-                    {(response.details || []).map((item, index) => (
+                    {(result.data.details || []).map((item, index) => (
                       <div className={`issue-item severity-${item.severity}`} key={index}>
                         <div className="issue-meta">
                           <span className="severity-pill">{item.severity.toUpperCase()}</span>
                           {item.line && <span className="line-pill">Line {item.line}</span>}
+                  <div className="debug-layout">
+                    <div className="issue-list" role="group" aria-label="Debug findings">
+                      {debugDetails.map((item, index) => {
+                        const isSelected = selectedFindingIndex === index;
+                        const validLine = resolveValidLineNumber(
+                          item?.line,
+                          submittedLines.length
+                        );
+                        const severity = item?.severity || 'info';
+
+                        return (
+                          <button
+                            key={index}
+                            type="button"
+                            ref={(el) => {
+                              findingButtonRefs.current[index] = el;
+                            }}
+                            className={`issue-item shadow-sm severity-${severity}${
+                              isSelected ? ' is-selected' : ''
+                            }`}
+                            onClick={() => handleSelectFinding(index)}
+                            onKeyDown={(e) => handleFindingKeyDown(e, index)}
+                            aria-pressed={isSelected}
+                          >
+                            <div className="issue-meta">
+                              <span className="severity-pill">
+                                {severity.toUpperCase()}
+                              </span>
+                              {hasReportedLine(item?.line) && (
+                                <span className="line-pill">Line {item.line}</span>
+                              )}
+                              {isSelected && validLine === null && (
+                                <span className="line-status-pill">
+                                  Line unavailable in source
+                                </span>
+                              )}
+                            </div>
+                            <p className="issue-message">{item.message}</p>
+                            {item.suggestion && (
+                              <p className="issue-suggestion">
+                                Fix: {item.suggestion}
+                              </p>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {submittedLines.length > 0 && (
+                      <div className="submitted-source-panel">
+                        <div className="submitted-source-header">
+                          <h3>Submitted Source</h3>
+                          {highlightedLine !== null ? (
+                            <span className="source-status-badge active">
+                              Highlighting Line {highlightedLine}
+                            </span>
+                          ) : selectedFinding ? (
+                            <span className="source-status-badge unavailable">
+                              No matching line in submitted source
+                            </span>
+                          ) : (
+                            <span className="source-status-badge">
+                              Select a finding to highlight its line
+                            </span>
+                          )}
                         </div>
-                        <p className="issue-message">{item.message}</p>
-                        {item.suggestion && (
-                          <p className="issue-suggestion">Fix: {item.suggestion}</p>
-                        )}
+                        <div
+                          className="submitted-source-code"
+                          role="region"
+                          aria-label="Submitted source code"
+                        >
+                          {submittedLines.map((lineText, idx) => {
+                            const lineNumber = idx + 1;
+                            const isHighlighted = highlightedLine === lineNumber;
+                            const hasFinding = reportedLineSet.has(lineNumber);
+
+                            return (
+                              <div
+                                key={lineNumber}
+                                ref={(el) => {
+                                  if (el) {
+                                    sourceLineRefs.current[lineNumber] = el;
+                                  } else {
+                                    delete sourceLineRefs.current[lineNumber];
+                                  }
+                                }}
+                                data-line-number={lineNumber}
+                                data-highlighted={isHighlighted ? 'true' : 'false'}
+                                aria-current={isHighlighted ? 'true' : undefined}
+                                className={`source-line${
+                                  hasFinding ? ' has-finding' : ''
+                                }${
+                                  isHighlighted
+                                    ? ` is-highlighted severity-${
+                                        selectedFinding?.severity || 'info'
+                                      }`
+                                    : ''
+                                }`}
+                              >
+                                <span
+                                  className="source-line-number"
+                                  aria-hidden="true"
+                                >
+                                  {lineNumber}
+                                </span>
+                                <code className="source-line-text">
+                                  {lineText.length > 0 ? lineText : ' '}
+                                </code>
+                              </div>
+                            );
+                          })}
+                        </div>
                       </div>
-                    ))}
+                    )}
                   </div>
                 )}
               </>
             )}
           </section>
         )}
+        <TryItNow />
       </main>
+      </div>
 
       <footer className="footer">
         <div className="footer-inner">
           <div className="footer-brand">
-            <a className="footer-logo" href="#top">
+            <a className="footer-logo brand-lockup" href="#top">
+              <BrandMark /> <span>DevFabric</span>
+            <a className="footer-logo transition-interactive interactive-link" href="#top">
               DevFabric
             </a>
             <p>
@@ -400,8 +1156,9 @@ function App() {
                 {OPERATIONS.map((op) => (
                   <li key={op.id}>
                     <a
+                      className="transition-interactive interactive-link"
                       href="#operations"
-                      onClick={() => setOperation(op.id)}
+                      onClick={() => handleOperationChange(op.id)}
                     >
                       {op.label}
                     </a>
@@ -415,6 +1172,7 @@ function App() {
               <ul>
                 <li>
                   <a
+                    className="transition-interactive interactive-link"
                     href="https://github.com/deepikagandla7456/devfabric"
                     target="_blank"
                     rel="noopener noreferrer"
@@ -424,20 +1182,23 @@ function App() {
                 </li>
                 <li>
                   <a
+                    className="transition-interactive interactive-link"
                     href="https://github.com/deepikagandla7456/devfabric/blob/main/.github/CONTRIBUTING.md"
+                    href="https://github.com/deepikagandla7456/devfabric/blob/main/CONTRIBUTING.md"
                     target="_blank"
                     rel="noopener noreferrer"
                   >
-                    Contributing
+                    Contributing Guide
                   </a>
                 </li>
                 <li>
                   <a
+                    className="transition-interactive interactive-link"
                     href="https://github.com/deepikagandla7456/devfabric/issues"
                     target="_blank"
                     rel="noopener noreferrer"
                   >
-                    Report an issue
+                    GitHub Issues
                   </a>
                 </li>
               </ul>
@@ -447,13 +1208,29 @@ function App() {
               <h2>Resources</h2>
               <ul>
                 <li>
-                  <a href="/docs" target="_blank" rel="noopener noreferrer">
+                  <a className="transition-interactive interactive-link" href="/docs" target="_blank" rel="noopener noreferrer">
                     API documentation
                   </a>
                 </li>
                 <li>
-                  <a href="/api/health" target="_blank" rel="noopener noreferrer">
+                  <a className="transition-interactive interactive-link" href="/api/health" target="_blank" rel="noopener noreferrer">
                     API health
+                  <a href="/docs" target="_blank" rel="noopener noreferrer">
+                    API Docs
+                  </a>
+                </li>
+                <li>
+                  <a href="/api/health" target="_blank" rel="noopener noreferrer">
+                    API Health
+                  </a>
+                </li>
+                <li>
+                  <a
+                    href="https://github.com/deepikagandla7456/devfabric/blob/main/LICENSE"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    MIT License
                   </a>
                 </li>
               </ul>

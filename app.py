@@ -267,6 +267,7 @@ class CodeQuery(BaseModel):
     query: str = Field("explain", description="What to do with the code")
     context: str = Field("", description="Optional project or task context")
     language: str = Field("python", description="Programming language (python, javascript, typescript)")
+    local_only: bool = Field(False, description="Force local analyzer even if LLM provider is configured")
     local_only: bool = Field(
         False,
         description="When true, skip any configured remote LLM provider and use only the local analyzer",
@@ -327,6 +328,8 @@ class TestGeneration(BaseModel):
 
     language: str = Field("python", description="Programming language")
     code: str = Field(..., description="Source code to generate tests for")
+    framework: str = Field("pytest", description="Testing framework (e.g. pytest, jest)")
+    local_only: bool = Field(False, description="Force local analyzer even if LLM provider is configured")
     framework: Optional[str] = Field(None, description="Testing framework (e.g. pytest, jest)")
 
     @field_validator("language")
@@ -764,6 +767,7 @@ async def generate_tests(test_req: TestGeneration):
         return TestGenerationResponse(**_build_test_generation_result(test_req))
         language = test_req.language.lower()
         framework = test_req.framework.lower()
+        tests, metadata = generate_test_cases(test_req.code, language, framework, test_req.local_only)
         tests, metadata = generate_test_cases(
             test_req.code,
             language,
@@ -797,6 +801,7 @@ async def debug_code(query: CodeQuery):
     try:
         return DebugResponse(**_build_debug_result(query))
         language = query.language.lower()
+        details, metadata = find_bugs(query.code, query.query, query.context, language, query.local_only)
         details, metadata = find_bugs(
             query.code,
             query.query,
@@ -808,7 +813,7 @@ async def debug_code(query: CodeQuery):
             f"[{item.severity.upper()}]"
             + (f" (Line {item.line})" if item.line else "")
             + f" {item.message}"
-            + (f" — Suggestion: {item.suggestion}" if item.suggestion else "")
+            + (f" \u2014 Suggestion: {item.suggestion}" if item.suggestion else "")
             for item in details
         ]
         metadata["language"] = language
@@ -915,6 +920,11 @@ def _format_provider_error(exc: Exception) -> str:
         return "Provider returned an unexpected response format."
     return "Configured provider failed."
 # --- AI Provider Boundary ---
+def _call_llm_provider(prompt: str, local_only: bool = False) -> tuple[Optional[str], Optional[str]]:
+    """Call an optional OpenAI-compatible chat completions endpoint.
+
+    Returns a tuple of ``(response_text, error_message)``.
+    If no API key is configured or local_only is True, returns ``(None, None)``.
 def _is_llm_configured() -> bool:
     """Return True when the active model provider has valid configuration."""
     try:
@@ -1084,6 +1094,9 @@ def _call_llm_provider(prompt: str) -> tuple[Optional[str], Optional[ProviderErr
     Returns a tuple of ``(response_text, provider_error)``.
     If no API key is configured, returns ``(None, None)``.
     """
+    if local_only:
+        return None, None
+
     api_key = os.getenv("OPENAI_API_KEY", "").strip()
     if not api_key:
         return None, None
@@ -1667,11 +1680,12 @@ def analyze_snippet(
     """Analyze code using configured LLM provider or deterministic local analyzer."""
     prompt = _explanation_prompt(code, query, context, language)
 
-    ai_result, provider_error = _call_llm_provider(prompt)
+    ai_result, provider_error = _call_llm_provider(prompt, local_only=local_only)
     if ai_result:
         return (
             ai_result.content,
             ["Review AI suggestions before applying them to production code."],
+            {"provider": "openai-compatible", "model": os.getenv("OPENAI_MODEL", "gpt-4o-mini"), "local_only": local_only},
             {"provider": ai_result.provider, "model": ai_result.model},
         )
 
@@ -1684,6 +1698,8 @@ def analyze_snippet(
     else:
         analysis, suggestions = _explain_generic_locally(code, query, context, language, disabled_rules=disabled)
 
+    metadata: dict[str, Any] = {"provider": "local-analyzer", "local_only": local_only}
+    if provider_error and not local_only:
     metadata: dict[str, Any] = {"provider": "local-analyzer"}
     if provider_error:
         metadata["fallback"] = True
@@ -1698,6 +1714,8 @@ def analyze_snippet(
     return analysis, suggestions, metadata
 
 
+def generate_test_cases(code: str, language: str, framework: str, local_only: bool = False) -> tuple[list[str], dict[str, Any]]:
+    """Generate unit test stubs using AST (Python) or regex patterns (JS/TS)."""
 def _mask_js_ts_comments_and_strings(code: str) -> str:
     """Replace JS/TS comments and literal text with spaces while preserving offsets."""
     return mask_comments_and_strings(code)
@@ -2008,8 +2026,12 @@ def generate_test_cases(code: str, language: str, framework: str) -> tuple[list[
         f"for the following {language} code. Return only clean code blocks.\n\n"
         f"```{language}\n{code[:6000]}\n```"
     )
-    ai_result, provider_error = _call_llm_provider(prompt)
+    ai_result, provider_error = _call_llm_provider(prompt, local_only=local_only)
     if ai_result:
+        return [ai_result], {
+            "provider": "openai-compatible",
+            "model": os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
+            "local_only": local_only,
         return [ai_result.content], {
             "provider": ai_result.provider,
             "model": ai_result.model,
@@ -2068,6 +2090,8 @@ def generate_test_cases(code: str, language: str, framework: str) -> tuple[list[
             "# Wrap reusable logic in named functions and try again."
         )
 
+    metadata: dict[str, Any] = {"provider": "local-analyzer", "local_only": local_only}
+    if provider_error and not local_only:
     metadata: dict[str, Any] = {"provider": "local-analyzer"}
     if provider_error:
         metadata["fallback"] = True
@@ -2081,6 +2105,7 @@ def find_bugs(
     query: str,
     context: str,
     language: str = "python",
+    local_only: bool = False,
     *,
     registry: Optional[RuleRegistry] = None,
     rule_ids: Optional[Iterable[str]] = None,
@@ -2251,7 +2276,7 @@ def find_bugs(
                 )
             )
 
-    metadata: dict[str, Any] = {"provider": "local-analyzer"}
+    metadata: dict[str, Any] = {"provider": "local-analyzer", "local_only": local_only}
     if not details:
         metadata["summary"] = "No obvious static issues detected."
 

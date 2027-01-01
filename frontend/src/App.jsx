@@ -445,6 +445,8 @@ function App() {
             language: requestSnapshot.language,
             code,
             language,
+            framework: language === 'python' ? 'pytest' : 'jest',
+            local_only: localOnly,
             framework: targetFramework,
           }
         : {
@@ -900,6 +902,17 @@ function App() {
             </div>
           )}
 
+          <div className="context-row">
+            <label htmlFor="local-only-input" className="checkbox-label">
+              <input
+                id="local-only-input"
+                type="checkbox"
+                checked={localOnly}
+                onChange={(e) => setLocalOnly(e.target.checked)}
+              />
+              <span>Force local analysis (skip LLM provider)</span>
+            </label>
+          </div>
           {authRequired && (
             <div className="context-row">
               <label htmlFor="api-key-input">API key (required for this deployment)</label>

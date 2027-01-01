@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import React, { useEffect, useState } from 'react';
 import React, { useEffect, useRef, useState } from 'react';
 import './App.css';
+import MobileNavigation from './MobileNavigation';
 import './SkipLink.css';
 import { createResponseCache, responseCacheKey } from './responseCache';
 import {
@@ -763,6 +764,8 @@ function App() {
 
   return (
     <div className="app">
+      <MobileNavigation />
+      <header className="hero" id="top" tabIndex={-1}>
       <a
         className="skip-link"
         href="#main-content"
@@ -815,6 +818,7 @@ function App() {
         storageWarning={storageWarning}
       />
       <main className="container">
+        <section className="card" id="operations" tabIndex={-1}>
         <section className="card" id="operations" aria-labelledby="operations-heading">
         <FeaturesSection
           onSelect={(id) => {
@@ -866,6 +870,7 @@ function App() {
           </div>
         </section>
 
+        <section className="card" id="source-code" tabIndex={-1}>
         <section className="card" aria-labelledby="source-heading">
         <section className="card shadow-md">
           <div className="card-header">
@@ -1346,7 +1351,7 @@ function App() {
       </main>
       </div>
 
-      <footer className="footer">
+      <footer className="footer" id="footer" tabIndex={-1}>
         <div className="footer-inner">
           <div className="footer-brand">
             <a className="footer-logo brand-lockup" href="#top">

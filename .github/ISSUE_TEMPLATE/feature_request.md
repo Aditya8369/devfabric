@@ -1,7 +1,7 @@
 ---
 name: Feature Request
 about: Suggest a new feature for DevFabric
-title: '[SWoC27][FEATURE] '
+title: '[SWoC27] [FEATURE] '
 labels: SWoC27, enhancement
 assignees: ''
 ---

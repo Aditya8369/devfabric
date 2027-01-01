@@ -19,7 +19,6 @@ from http import HTTPStatus
 from enum import Enum
 from typing import Any, Optional
 
-import httpx
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -38,6 +37,8 @@ from backend.js_parser import (
 from backend.auth import is_auth_enabled, require_api_key
 
 from backend.rate_limit import enforce_rate_limit
+
+from backend.providers import ProviderError, ProviderResponse, get_model_provider
 
 # Load local .env file if present (does not override existing env vars)
 load_dotenv()
@@ -498,6 +499,7 @@ async def root():
         "name": "DevFabric AI Platform",
         "version": APP_VERSION,
         "status": "running",
+        "llm_configured": _is_llm_configured(),
         "llm_configured": bool(OPENAI_API_KEY),
         "auth_required": is_auth_enabled(),
         "docs": "/docs",
@@ -511,6 +513,7 @@ async def health():
     return {
         "status": "healthy",
         "version": APP_VERSION,
+        "llm_configured": _is_llm_configured(),
         "llm_configured": bool(OPENAI_API_KEY),
         "auth_required": is_auth_enabled(),
         "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -698,6 +701,13 @@ def _format_provider_error(exc: Exception) -> str:
         return "Provider returned an unexpected response format."
     return "Configured provider failed."
 # --- AI Provider Boundary ---
+def _is_llm_configured() -> bool:
+    """Return True when the active model provider has valid configuration."""
+    try:
+        return get_model_provider().is_configured()
+    except ProviderError:
+        return False
+
 class ProviderErrorCategory(str, Enum):
     """Stable failure categories reported in ``metadata.provider_error_category``."""
 
@@ -864,10 +874,19 @@ def _call_llm_provider(prompt: str) -> tuple[Optional[str], Optional[ProviderErr
     if not api_key:
         return None, None
 
-    base_url = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
-    model = os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip()
+def _call_llm_provider(prompt: str) -> tuple[Optional[ProviderResponse], Optional[str]]:
+    """Invoke the configured model provider adapter.
 
+    Returns a tuple of ``(ProviderResponse, error_message)``.
+    If no provider credentials are configured, returns ``(None, None)``.
+    """
     try:
+        provider = get_model_provider()
+    except ProviderError as exc:
+        return None, str(exc)
+
+    return provider.try_complete(prompt)
+
         response = httpx.post(
             f"{base_url}/chat/completions",
             headers={
@@ -1437,9 +1456,9 @@ def analyze_snippet(
     ai_result, provider_error = _call_llm_provider(prompt)
     if ai_result:
         return (
-            ai_result,
+            ai_result.content,
             ["Review AI suggestions before applying them to production code."],
-            {"provider": "openai-compatible", "model": os.getenv("OPENAI_MODEL", "gpt-4o-mini")},
+            {"provider": ai_result.provider, "model": ai_result.model},
         )
 
     disabled = set(disabled_rules or ())
@@ -1767,6 +1786,17 @@ def _build_python_test_stub(
 
 def generate_test_cases(code: str, language: str, framework: str) -> tuple[list[str], dict[str, Any]]:
     """Generate unit test stubs using AST (Python) or regex patterns (JS/TS)."""
+    prompt = (
+        f"Generate concise, runnable {framework} unit tests (including edge cases) "
+        f"for the following {language} code. Return only clean code blocks.\n\n"
+        f"```{language}\n{code[:6000]}\n```"
+    )
+    ai_result, provider_error = _call_llm_provider(prompt)
+    if ai_result:
+        return [ai_result.content], {
+            "provider": ai_result.provider,
+            "model": ai_result.model,
+        }
     if not local_only:
         prompt = (
             f"Generate concise, runnable {framework} unit tests (including edge cases) "

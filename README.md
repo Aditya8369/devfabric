@@ -343,6 +343,11 @@ Locally generated snippets are templates, not guaranteed runnable tests. The exa
 | `DEVFABRIC_MAX_CODE_LENGTH` | `50000` | Maximum source characters accepted by explain, debug and generate-tests (inclusive). Set a positive decimal integer and restart the API. Invalid values stop startup. |
 | `DEVFABRIC_DEBUG` | `False` | Enables reload in the direct-run configuration |
 | `CORS_ORIGINS` | `*` | Comma-separated allowed browser origins |
+| `DEVFABRIC_PROVIDER` | `openai-compatible` | Registered model provider adapter name |
+| `OPENAI_API_KEY` | *(unset)* | Optional key for an OpenAI-compatible provider |
+| `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Provider API base URL |
+| `OPENAI_MODEL` | `gpt-4o-mini` | Model name sent to the provider |
+| `OPENAI_TIMEOUT` | `20.0` | Request timeout in seconds for provider calls |
 | `DEVFABRIC_RATE_LIMIT_ENABLED` | `true` | Enables sliding-window rate limits on `/api/ai/*` endpoints |
 | `DEVFABRIC_RATE_LIMIT_REQUESTS` | `60` | Maximum requests allowed per client within each window |
 | `DEVFABRIC_RATE_LIMIT_WINDOW_SECONDS` | `60` | Sliding-window duration in seconds |
@@ -357,6 +362,12 @@ Locally generated snippets are templates, not guaranteed runnable tests. The exa
 
 Do not commit `.env` files or credentials.
 
+### Supporting additional model providers
+
+Model provider integration is isolated behind the `ModelProvider` adapter interface in [`backend/providers.py`](backend/providers.py):
+
+- **OpenAI-compatible services** (such as OpenRouter, Groq, Together, or local Ollama/vLLM servers): set `OPENAI_BASE_URL`, `OPENAI_MODEL`, and `OPENAI_API_KEY` in `.env` without modifying application code.
+- **Custom provider APIs**: subclass `ModelProvider` (implementing `is_configured`, `model_name`, `build_request`, `parse_response`, and `complete`), register it via `register_provider("<name>", YourProvider)`, and select it with `DEVFABRIC_PROVIDER=<name>`.
 ## Authentication for shared deployments
 
 By default, `DEVFABRIC_API_KEYS` is unset and DevFabric runs in **public mode** so local development requires no credentials.
@@ -414,6 +425,7 @@ The frontend publishes `sitemap.xml` and `robots.txt` at the site root. The site
 ├── api/                      # API entry point
 ├── app.py                    # FastAPI application and analysis logic
 ├── backend/
+│   ├── providers.py          # Model provider adapter interface and OpenAI-compatible client
 │   ├── rate_limit.py         # Configurable sliding-window rate limiter
 │   ├── js_parser.py          # Dependency-free JavaScript/TypeScript lexer and scanner
 │   └── tests/                # Backend tests

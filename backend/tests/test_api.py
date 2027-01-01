@@ -3,6 +3,7 @@
 All tests run deterministically without external credentials or network access.
 """
 
+import httpx
 from fastapi.testclient import TestClient
 
 from app import app
@@ -109,6 +110,111 @@ def test_debug_javascript_loose_equality():
     assert data["count"] >= 2
 
 
+def test_explain_provider_http_error_fallback_omits_sensitive_url(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret-test-key")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://private.example.com/v1?token=leak")
+
+    def fake_post(*args, **kwargs):
+        request = httpx.Request("POST", "https://private.example.com/v1/chat/completions?token=leak")
+        response = httpx.Response(401, request=request)
+        raise httpx.HTTPStatusError("Client error", request=request, response=response)
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+
+    response = client.post(
+        "/api/ai/explain",
+        json={"code": "def f():\n    return 1\n", "query": "explain", "language": "python"},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["metadata"]["provider"] == "local-analyzer"
+    assert data["metadata"]["fallback"] is True
+    assert data["metadata"]["provider_error"] == "Provider returned HTTP 401 (Unauthorized)."
+    assert "private.example.com" not in data["metadata"]["provider_error"]
+    assert "leak" not in data["metadata"]["provider_error"]
+
+
+def test_generate_tests_provider_timeout_fallback(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret-test-key")
+
+    def fake_post(*args, **kwargs):
+        raise httpx.ReadTimeout("timed out")
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+
+    response = client.post(
+        "/api/ai/generate-tests",
+        json={"code": "def add(a, b):\n    return a + b\n", "language": "python", "framework": "pytest"},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["metadata"]["provider"] == "local-analyzer"
+    assert data["metadata"]["fallback"] is True
+    assert data["metadata"]["provider_error"] == "Provider request timed out."
+
+
+def test_explain_without_provider_has_no_fallback_metadata(monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    response = client.post(
+        "/api/ai/explain",
+        json={"code": "def f():\n    return 1\n", "query": "explain", "language": "python"},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["metadata"]["provider"] == "local-analyzer"
+    assert "fallback" not in data["metadata"]
+    assert "provider_error" not in data["metadata"]
+
+
+def test_explain_provider_empty_content_sets_fallback_metadata(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret-test-key")
+
+    def fake_post(*args, **kwargs):
+        request = httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
+        return httpx.Response(
+            200,
+            request=request,
+            json={"choices": [{"message": {"content": "   "}}]},
+        )
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+
+    response = client.post(
+        "/api/ai/explain",
+        json={"code": "def f():\n    return 1\n", "query": "explain", "language": "python"},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["metadata"]["provider"] == "local-analyzer"
+    assert data["metadata"]["fallback"] is True
+    assert data["metadata"]["provider_error"] == "Provider returned an empty response."
+
+
+def test_explain_provider_http_error_ignores_custom_reason_phrase(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret-test-key")
+
+    def fake_post(*args, **kwargs):
+        request = httpx.Request("POST", "https://private.example.com/v1/chat/completions")
+        response = httpx.Response(
+            502,
+            request=request,
+            extensions={"reason_phrase": b"Leaky upstream detail https://internal.local"},
+        )
+        raise httpx.HTTPStatusError("Server error", request=request, response=response)
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+
+    response = client.post(
+        "/api/ai/explain",
+        json={"code": "def f():\n    return 1\n", "query": "explain", "language": "python"},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["metadata"]["provider"] == "local-analyzer"
+    assert data["metadata"]["fallback"] is True
+    assert data["metadata"]["provider_error"] == "Provider returned HTTP 502 (Bad Gateway)."
+    assert "Leaky" not in data["metadata"]["provider_error"]
+    assert "internal.local" not in data["metadata"]["provider_error"]
 def test_debug_can_disable_selected_python_rules():
     code = (
         "def bad(items=[]):\n"

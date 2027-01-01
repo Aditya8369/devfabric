@@ -79,6 +79,17 @@ const TEST_FRAMEWORKS = {
   ],
 };
 
+function formatFallbackDetail(detail) {
+  if (typeof detail !== 'string') return '';
+  const cleaned = detail
+    .replace(/https?:\/\/\S+/gi, '[redacted-url]')
+    .replace(/\bBearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [redacted]')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  return cleaned.length > 160 ? `${cleaned.slice(0, 157)}...` : cleaned;
+}
+
 function App() {
   const [code, setCode] = useState(SAMPLE_SNIPPETS.python);
   const [submittedCode, setSubmittedCode] = useState('');
@@ -373,9 +384,17 @@ function App() {
     }
   };
 
-  const providerLabel =
-    response?.metadata?.provider === 'openai-compatible'
-      ? `LLM: ${response.metadata.model || 'OpenAI-compatible'}`
+  const isOpenAIProvider = response?.metadata?.provider === 'openai-compatible';
+  const fallbackDetail = !isOpenAIProvider
+    ? formatFallbackDetail(response?.metadata?.provider_error)
+    : '';
+  const isFallback =
+    !isOpenAIProvider && Boolean(response?.metadata?.fallback || fallbackDetail);
+
+  const providerLabel = isOpenAIProvider
+    ? `LLM: ${response.metadata.model || 'OpenAI-compatible'}`
+    : isFallback
+      ? 'Local Static Analyzer (Fallback)'
       : 'Local Static Analyzer';
 
   return (
@@ -560,7 +579,11 @@ function App() {
             <div className="card-header">
               <div className="response-title">
                 <h2>Result</h2>
-                <span className="provider-badge">{providerLabel}</span>
+                <span
+                  className={`provider-badge ${isFallback ? 'provider-badge-fallback' : ''}`}
+                >
+                  {providerLabel}
+                </span>
               </div>
               <div className="response-actions">
                 {resultType === 'generate-tests' && (response.tests || []).length > 0 && (
@@ -577,6 +600,14 @@ function App() {
                 </button>
               </div>
             </div>
+
+            {isFallback && (
+              <div className="fallback-notice" role="status">
+                <strong>Provider fallback:</strong>{' '}
+                {fallbackDetail ||
+                  'Configured provider was not used; fell back to local static analysis.'}
+              </div>
+            )}
 
             {resultType === 'explain' && (
               <>

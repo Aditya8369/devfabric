@@ -15,6 +15,7 @@ import posixpath
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from http import HTTPStatus
 from enum import Enum
 from typing import Any, Optional
 
@@ -584,6 +585,26 @@ async def analyze_project_endpoint(request: ProjectAnalysisRequest):
 
 
 # --- AI Provider Boundary ---
+def _format_provider_error(exc: Exception) -> str:
+    """Return a concise, non-sensitive summary of a provider failure."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        status_code = exc.response.status_code
+        try:
+            reason = HTTPStatus(status_code).phrase
+        except ValueError:
+            reason = ""
+        return (
+            f"Provider returned HTTP {status_code} ({reason})."
+            if reason
+            else f"Provider returned HTTP {status_code}."
+        )
+    if isinstance(exc, httpx.TimeoutException):
+        return "Provider request timed out."
+    if isinstance(exc, httpx.RequestError):
+        return "Could not reach the configured provider."
+    if isinstance(exc, (KeyError, IndexError, TypeError, ValueError)):
+        return "Provider returned an unexpected response format."
+    return "Configured provider failed."
 # --- AI Provider Boundary ---
 class ProviderErrorCategory(str, Enum):
     """Stable failure categories reported in ``metadata.provider_error_category``."""
@@ -726,6 +747,9 @@ async def stream_explanation(query: CodeQuery):
                     query.code, query.query, query.context, query.language, disabled_rules=disabled
                 )
             metadata = {"provider": "local-analyzer"}
+            if failed:
+                metadata["fallback"] = True
+                metadata["provider_error"] = "Provider stream failed."
             if failure:
                 metadata.update(failure.as_metadata())
                 analysis += "\n\n> Note: Provider streaming failed; fell back to the local static analyzer."
@@ -776,6 +800,13 @@ def _call_llm_provider(prompt: str) -> tuple[Optional[str], Optional[ProviderErr
             timeout=20.0,
         )
         response.raise_for_status()
+        payload = response.json()
+        content = payload["choices"][0]["message"]["content"].strip()
+        if not content:
+            return None, "Provider returned an empty response."
+        return content, None
+    except Exception as exc:
+        return None, _format_provider_error(exc)
     except Exception as exc:
         return None, _classify_request_error(exc)
 
@@ -1296,6 +1327,9 @@ def analyze_snippet(
 
     metadata: dict[str, Any] = {"provider": "local-analyzer"}
     if provider_error:
+        metadata["fallback"] = True
+        metadata["provider_error"] = provider_error
+        analysis += f"\n\n> Note: {provider_error} (fell back to the local static analyzer)."
         metadata.update(provider_error.as_metadata())
         analysis += (
             "\n\n> Note: Configured LLM provider was unreachable; "
@@ -1661,6 +1695,8 @@ def generate_test_cases(code: str, language: str, framework: str) -> tuple[list[
 
     metadata: dict[str, Any] = {"provider": "local-analyzer"}
     if provider_error:
+        metadata["fallback"] = True
+        metadata["provider_error"] = provider_error
         metadata.update(provider_error.as_metadata())
     return tests, metadata
 

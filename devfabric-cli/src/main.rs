@@ -1,10 +1,11 @@
-mod cli;
-mod config;
-mod commands;
 mod ai_client;
+mod cli;
+mod commands;
+mod config;
 
 use anyhow::Result;
 
-fn main() -> Result<()> {
-    cli::run()
+#[tokio::main]
+async fn main() -> Result<()> {
+    cli::run().await
 }

@@ -202,6 +202,32 @@ Do not include API keys or other secrets in request payloads.
 Do not commit `.env` files or credentials.
 
 ## Important notes
+    ## Provider failure categories
+
+If a configured provider fails, `/api/ai/explain` and `/api/ai/generate-tests` still return `200` with the local analyzer's result. `metadata.provider` is `local-analyzer`, and two extra fields describe the failure:
+
+```json
+{
+  "provider": "local-analyzer",
+  "provider_error": "Provider rejected the credentials. (HTTP 401)",
+  "provider_error_category": "authentication"
+}
+```
+
+Branch on `provider_error_category`. `provider_error` is a human-readable message whose wording may change; it never includes raw exception text, headers, URLs, or provider response bodies.
+
+| Category | Meaning |
+| --- | --- |
+| `timeout` | The request exceeded the time limit |
+| `authentication` | The provider answered `401` or `403` |
+| `rate_limit` | The provider answered `429` |
+| `http_error` | Any other non-success HTTP status |
+| `connection` | Network, DNS, TLS, proxy, or protocol failure |
+| `configuration` | The base URL or API key cannot be used to build a request |
+| `invalid_response` | The response was not valid JSON, had an unexpected shape, or had empty content |
+| `unknown` | Any other failure while calling the provider |
+
+Neither field is present when the provider succeeds or no `OPENAI_API_KEY` is set. `/api/ai/debug` always uses the local analyzer.
 
 - Locally generated analysis is heuristic and may miss issues or produce suggestions that do not fit your code.
 - Generated tests are starting points and should be checked and run before use.

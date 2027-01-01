@@ -86,6 +86,7 @@ function App() {
   const [context, setContext] = useState('');
   const [response, setResponse] = useState(null);
   const [resultType, setResultType] = useState(null);
+  const [resultSnapshot, setResultSnapshot] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -104,6 +105,7 @@ function App() {
       setFramework(availableFrameworks[0].value);
     }
     setResponse(null);
+    setResultSnapshot(null);
     setError('');
   };
 
@@ -124,6 +126,7 @@ function App() {
     setLoading(true);
     setError('');
     setResponse(null);
+    setResultSnapshot(null);
     setCopied(false);
     setDownloaded(false);
 
@@ -163,6 +166,7 @@ function App() {
 
       if (!controller.signal.aborted && activeRequest.current === controller) {
         setResultType(operation);
+        setResultSnapshot({ code, context, language });
         setResponse(data);
       }
     } catch (err) {
@@ -254,14 +258,14 @@ function App() {
     if (!response) return;
     const activeOpId = resultType || operation;
     const activeOp = OPERATIONS.find((op) => op.id === activeOpId) || selectedOp;
-    const activeLang = response.language || language;
+    const activeLang = response.language || resultSnapshot?.language || language;
     const markdown = buildMarkdownReport({
       operation: activeOpId,
       operationLabel: activeOp.label,
       language: activeLang,
       providerLabel,
-      context,
-      code,
+      context: resultSnapshot?.context ?? context,
+      code: resultSnapshot?.code ?? code,
       response,
     });
     const filename = buildReportFilename({

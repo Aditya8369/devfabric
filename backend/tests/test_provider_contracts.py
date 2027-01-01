@@ -6,7 +6,7 @@ All tests run deterministically without external credentials or network access.
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-
+import socket
 import app as app_module
 
 client = TestClient(app_module.app)
@@ -201,3 +201,84 @@ def test_network_timeout_falls_back_to_local_analyzer(monkeypatch):
     assert data["metadata"]["provider"] == "local-analyzer"
     assert "timed out" in data["metadata"]["provider_error"]
     assert "test_add_happy_path" in data["tests"][0]
+
+
+
+SECRETS = ("sk-secret-value", "url-password", "query-secret", "body-secret")
+
+
+@pytest.mark.parametrize(
+    "failure,category",
+    [
+        (httpx.ConnectTimeout, "timeout"),
+        (httpx.ReadTimeout, "timeout"),
+        (401, "authentication"),
+        (403, "authentication"),
+        (429, "rate_limit"),
+        (302, "http_error"),
+        (404, "http_error"),
+        (500, "http_error"),
+        (httpx.ConnectError, "connection"),
+        (httpx.RemoteProtocolError, "connection"),
+        (httpx.LocalProtocolError, "configuration"),
+        (httpx.UnsupportedProtocol, "configuration"),
+        (httpx.InvalidURL, "configuration"),
+        (httpx.DecodingError, "invalid_response"),
+        (RuntimeError, "unknown"),
+    ],
+)
+@pytest.mark.parametrize(
+    "path,payload",
+    [
+        ("/api/ai/explain", {"code": SAMPLE_CODE, "language": "python"}),
+        ("/api/ai/generate-tests", {"code": SAMPLE_CODE, "language": "python"}),
+    ],
+)
+def test_provider_failure_category_is_safe_and_keeps_fallback(monkeypatch, path, payload, failure, category):
+    def fake_post(url, *, headers=None, json=None, timeout=None):
+        if isinstance(failure, int):
+            request = httpx.Request("POST", url, headers=headers)
+            return httpx.Response(failure, text="body-secret", request=request)
+        raise failure(f"{headers['Authorization']} {url} body-secret")
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret-value")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://user:url-password@provider.example/v1?key=query-secret")
+    monkeypatch.setattr(app_module.httpx, "post", fake_post)
+
+    response = client.post(path, json=payload)
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["metadata"]["provider"] == "local-analyzer"
+    assert data["metadata"]["provider_error_category"] == category
+    assert data["metadata"]["provider_error"]
+    assert not any(secret in response.text for secret in SECRETS)
+    if path.endswith("generate-tests"):
+        assert "test_add_happy_path" in data["tests"][0]
+    else:
+        assert "fell back to the local static analyzer" in data["analysis"]
+
+
+@pytest.mark.parametrize(
+    "api_key,base_url",
+    [
+        ("sk-secret-value\nsecond-line", None),
+        ("sk-secret-value-\u00e9", None),
+        ("sk-secret-value", "ftp://provider.example"),
+        ("sk-secret-value", "http://provider.example:not-a-port"),
+    ],
+)
+def test_real_httpx_configuration_errors_do_not_leak_the_key(monkeypatch, api_key, base_url):
+    """Uses real httpx, against a local socket, to cover errors raised before any reply."""
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    with socket.socket() as server:
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        monkeypatch.setenv("OPENAI_API_KEY", api_key)
+        monkeypatch.setenv("OPENAI_BASE_URL", base_url or f"http://127.0.0.1:{server.getsockname()[1]}")
+
+        response = client.post("/api/ai/explain", json={"code": SAMPLE_CODE})
+
+    assert response.status_code == 200
+    assert response.json()["metadata"]["provider_error_category"] == "configuration"
+    assert "sk-secret-value" not in response.text

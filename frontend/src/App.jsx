@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import './App.css';
+import HeroBackdrop from './HeroBackdrop';
 
 const SAMPLE_SNIPPETS = {
   python: `def fetch_user_scores(users=[]):
@@ -167,11 +168,14 @@ function App() {
   return (
     <div className="app">
       <header className="hero" id="top">
-        <h1>DevFabric</h1>
-        <p className="subtitle">
-          Open-source AI-powered Developer Experience Platform for code understanding,
-          debugging, automated test generation, and code quality checks.
-        </p>
+        <HeroBackdrop />
+        <div className="hero-content">
+          <h1>DevFabric</h1>
+          <p className="subtitle">
+            Open-source AI-powered Developer Experience Platform for code understanding,
+            debugging, automated test generation, and code quality checks.
+          </p>
+        </div>
       </header>
 
       <main className="container">

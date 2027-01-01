@@ -1,5 +1,6 @@
 /**
- * Split submitted source code into individual lines using LF, CRLF, or CR boundaries.
+ * Split submitted source code into individual lines using LF, CRLF, CR,
+ * and Unicode line/paragraph separator boundaries.
  *
  * @param {string} code
  * @returns {string[]}
@@ -8,7 +9,7 @@ export function splitSourceLines(code) {
   if (typeof code !== 'string' || code.length === 0) {
     return [];
   }
-  return code.split(/\r\n|\r|\n/);
+  return code.split(/\r\n|\r|\n|\u2028|\u2029/);
 }
 
 /**

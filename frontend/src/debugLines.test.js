@@ -5,10 +5,11 @@ import {
 } from './debugLines';
 
 describe('splitSourceLines', () => {
-  test('splits LF, CRLF, and CR line endings', () => {
+  test('splits LF, CRLF, CR, and Unicode U+2028/U+2029 line endings', () => {
     expect(splitSourceLines('a\nb\nc')).toEqual(['a', 'b', 'c']);
     expect(splitSourceLines('a\r\nb\r\nc')).toEqual(['a', 'b', 'c']);
     expect(splitSourceLines('a\rb\rc')).toEqual(['a', 'b', 'c']);
+    expect(splitSourceLines('a\u2028b\u2029c')).toEqual(['a', 'b', 'c']);
   });
 
   test('returns empty array for empty or non-string input', () => {

@@ -59,19 +59,16 @@ const OPERATIONS = [
     id: 'explain',
     label: 'Explain Code',
     description: 'Break down structure, logic, and quality suggestions',
-    endpoint: '/api/ai/explain',
   },
   {
     id: 'generate-tests',
     label: 'Generate Tests',
     description: 'Create unit test stubs and edge-case templates',
-    endpoint: '/api/ai/generate-tests',
   },
   {
     id: 'debug',
     label: 'Find Bugs',
     description: 'Detect syntax errors, pitfalls, and anti-patterns',
-    endpoint: '/api/ai/debug',
   },
 ];
 
@@ -458,6 +455,7 @@ function App() {
           };
 
     try {
+      const res = await fetch(`/api/ai/${operation}`, {
       if (useBackgroundJob) {
         const res = await fetch('/api/jobs/analyze', {
           method: 'POST',

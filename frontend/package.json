@@ -23,8 +23,10 @@
     "build": "react-scripts build",
     "test": "react-scripts test",
     "eject": "react-scripts eject",
+    "analyze": "source-map-explorer \"build/static/js/*.js\" --no-border-checks --html build/bundle-report.html"
     "test:contrast": "node --test tests/contrast.test.cjs"
   },
+  "devDependencies": { "source-map-explorer": "^2.5.3" },
   "eslintConfig": { "extends": ["react-app"] },
   "browserslist": { "production": [">0.2%", "not dead", "not op_mini all"], "development": ["last 1 chrome version", "last 1 firefox version", "last 1 safari version"] }
 }

@@ -18,7 +18,7 @@ An open-source developer experience platform for working with code more clearly.
 
 > DevFabric provides code-analysis suggestions and test snippets, not guaranteed-correct answers. Review results before relying on them.
 
-> **Program update:** DevFabric has been selected for [Social Winter of Code (SWoC)](https://www.swoc.in/). Issue-level names and criteria will be added when they are announced.
+> **Program update:** DevFabric has been selected for [Social Winter of Code (SWoC)](https://www.swoc.in/). 
 
 ---
 

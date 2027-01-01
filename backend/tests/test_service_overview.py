@@ -14,6 +14,7 @@ EXPECTED_ENDPOINTS = {
     "explain": "/api/ai/explain",
     "generate_tests": "/api/ai/generate-tests",
     "debug": "/api/ai/debug",
+    "analyze_project": "/api/ai/analyze-project",
 }
 
 

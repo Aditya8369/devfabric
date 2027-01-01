@@ -13,6 +13,10 @@
     "@types/react": "^18.2.43",
     "@types/react-dom": "^18.2.17"
   },
+  "devDependencies": {
+    "@testing-library/jest-dom": "^5.17.0",
+    "@testing-library/react": "^14.3.1"
+  },
   "scripts": {
     "images:optimize": "python scripts/optimize_images.py",
     "start": "react-scripts start",

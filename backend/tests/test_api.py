@@ -50,6 +50,34 @@ def test_handled_error_logs_response_id_without_source(monkeypatch, caplog):
     assert "secret_code" not in caplog.text
 
 
+def test_uncaught_error_exposes_and_logs_request_id(monkeypatch, caplog):
+    def fail_capabilities(**kwargs):
+        raise RuntimeError("private error details")
+
+    monkeypatch.setattr("app.CapabilitiesResponse", fail_capabilities)
+    with TestClient(app, raise_server_exceptions=False) as browser, caplog.at_level(logging.INFO):
+        response = browser.get("/api/ai/capabilities", headers={"Origin": "https://example.org"})
+
+    assert response.status_code == 500
+    assert response.text == "Internal Server Error"
+    assert response.headers["content-type"].startswith("text/plain")
+    request_id = response.headers["X-Request-ID"]
+    assert UUID(request_id).version == 4
+    assert response.headers["access-control-allow-origin"] in ("*", "https://example.org")
+    assert "X-Request-ID" in response.headers["access-control-expose-headers"]
+    assert f"request_id={request_id} GET /api/ai/capabilities 500 error=RuntimeError" in caplog.messages
+    assert "private error details" not in caplog.text
+
+
+def test_cors_preflight_keeps_request_id():
+    response = client.options(
+        "/api/ai/explain",
+        headers={"Origin": "https://example.org", "Access-Control-Request-Method": "POST"},
+    )
+    assert response.status_code == 200
+    assert UUID(response.headers["X-Request-ID"]).version == 4
+
+
 def test_concurrent_requests_have_distinct_ids(monkeypatch):
     # Hold both requests inside the endpoint until their IDs have been assigned.
     barrier = Barrier(2, timeout=5)

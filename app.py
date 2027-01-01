@@ -21,7 +21,7 @@ import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from backend.js_parser import (
@@ -236,6 +236,18 @@ app = FastAPI(
     redoc_url="/redoc",
 )
 
+
+# Keep this inside CORS so browsers can read the ID even on unexpected errors.
+@app.middleware("http")
+async def handle_uncaught_errors(request: Request, call_next):
+    try:
+        return await call_next(request)
+    except Exception as exc:
+        # Exception messages can contain submitted code.
+        request.state.error_type = type(exc).__name__
+        return PlainTextResponse("Internal Server Error", status_code=500)
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
@@ -255,9 +267,12 @@ async def add_request_id(request: Request, call_next):
     response.headers["X-Request-ID"] = request.state.request_id
     # Only log known route templates, never arbitrary URL text or submitted code.
     path = getattr(request.scope.get("route"), "path", "<unmatched>")
-    logger.info(
-        "request_id=%s %s %s %s",
+    error_type = getattr(request.state, "error_type", None)
+    logger.log(
+        logging.ERROR if error_type else logging.INFO,
+        "request_id=%s %s %s %s%s",
         request.state.request_id, request.method, path, response.status_code,
+        f" error={error_type}" if error_type else "",
     )
     return response
 

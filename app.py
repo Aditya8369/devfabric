@@ -47,6 +47,10 @@ class CodeQuery(BaseModel):
     query: str = Field("explain", description="What to do with the code")
     context: str = Field("", description="Optional project or task context")
     language: str = Field("python", description="Programming language (python, javascript, typescript)")
+    local_only: bool = Field(
+        False,
+        description="When true, skip any configured remote LLM provider and use only the local analyzer",
+    )
 
     @field_validator("code")
     @classmethod
@@ -73,6 +77,10 @@ class TestGeneration(BaseModel):
     language: str = Field("python", description="Programming language")
     code: str = Field(..., description="Source code to generate tests for")
     framework: str = Field("pytest", description="Testing framework (e.g. pytest, jest)")
+    local_only: bool = Field(
+        False,
+        description="When true, skip any configured remote LLM provider and use only the local analyzer",
+    )
 
     @field_validator("code")
     @classmethod
@@ -172,11 +180,13 @@ async def explain_code(query: CodeQuery):
             query=query.query,
             context=query.context,
             language=query.language.lower(),
+            local_only=query.local_only,
         )
         metadata["query_type"] = query.query
         metadata["language"] = query.language.lower()
         metadata["code_length"] = len(query.code)
         metadata["line_count"] = len(query.code.splitlines())
+        metadata["local_only"] = query.local_only
 
         return AIResponse(
             analysis=analysis,
@@ -195,8 +205,14 @@ async def generate_tests(test_req: TestGeneration):
     try:
         language = test_req.language.lower()
         framework = test_req.framework.lower()
-        tests, metadata = generate_test_cases(test_req.code, language, framework)
+        tests, metadata = generate_test_cases(
+            test_req.code,
+            language,
+            framework,
+            local_only=test_req.local_only,
+        )
         metadata["code_length"] = len(test_req.code)
+        metadata["local_only"] = test_req.local_only
 
         return TestGenerationResponse(
             tests=tests,
@@ -226,6 +242,7 @@ async def debug_code(query: CodeQuery):
         ]
         metadata["language"] = language
         metadata["code_length"] = len(query.code)
+        metadata["local_only"] = query.local_only
 
         return DebugResponse(
             issues=issues,
@@ -454,23 +471,27 @@ def analyze_snippet(
     query: str,
     context: str,
     language: str = "python",
+    local_only: bool = False,
 ) -> tuple[str, list[str], dict[str, Any]]:
     """Analyze code using configured LLM provider or deterministic local analyzer."""
-    prompt = (
-        f"You are a senior {language} developer. Analyze this code snippet.\n\n"
-        f"```{language}\n{code[:6000]}\n```\n\n"
-        f"Query: {query or 'Explain this code'}\n"
-        f"Context: {context or 'General code review'}\n\n"
-        "Include: 1) Clear summary, 2) Key components/logic, 3) Practical suggestions."
-    )
-
-    ai_result, provider_error = _call_llm_provider(prompt)
-    if ai_result:
-        return (
-            ai_result,
-            ["Review AI suggestions before applying them to production code."],
-            {"provider": "openai-compatible", "model": os.getenv("OPENAI_MODEL", "gpt-4o-mini")},
+    if not local_only:
+        prompt = (
+            f"You are a senior {language} developer. Analyze this code snippet.\n\n"
+            f"```{language}\n{code[:6000]}\n```\n\n"
+            f"Query: {query or 'Explain this code'}\n"
+            f"Context: {context or 'General code review'}\n\n"
+            "Include: 1) Clear summary, 2) Key components/logic, 3) Practical suggestions."
         )
+
+        ai_result, provider_error = _call_llm_provider(prompt)
+        if ai_result:
+            return (
+                ai_result,
+                ["Review AI suggestions before applying them to production code."],
+                {"provider": "openai-compatible", "model": os.getenv("OPENAI_MODEL", "gpt-4o-mini")},
+            )
+    else:
+        provider_error = None
 
     if language == "python":
         analysis, suggestions = _explain_python_locally(code, query, context)
@@ -488,19 +509,27 @@ def analyze_snippet(
     return analysis, suggestions, metadata
 
 
-def generate_test_cases(code: str, language: str, framework: str) -> tuple[list[str], dict[str, Any]]:
+def generate_test_cases(
+    code: str,
+    language: str,
+    framework: str,
+    local_only: bool = False,
+) -> tuple[list[str], dict[str, Any]]:
     """Generate unit test stubs using AST (Python) or regex patterns (JS/TS)."""
-    prompt = (
-        f"Generate concise, runnable {framework} unit tests (including edge cases) "
-        f"for the following {language} code. Return only clean code blocks.\n\n"
-        f"```{language}\n{code[:6000]}\n```"
-    )
-    ai_result, provider_error = _call_llm_provider(prompt)
-    if ai_result:
-        return [ai_result], {
-            "provider": "openai-compatible",
-            "model": os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
-        }
+    if not local_only:
+        prompt = (
+            f"Generate concise, runnable {framework} unit tests (including edge cases) "
+            f"for the following {language} code. Return only clean code blocks.\n\n"
+            f"```{language}\n{code[:6000]}\n```"
+        )
+        ai_result, provider_error = _call_llm_provider(prompt)
+        if ai_result:
+            return [ai_result], {
+                "provider": "openai-compatible",
+                "model": os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
+            }
+    else:
+        provider_error = None
 
     tests: list[str] = []
     if language == "python":

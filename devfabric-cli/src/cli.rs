@@ -20,6 +20,10 @@ fn run_with_args(args: &[String]) -> Result<()> {
     }
 
     match rest[0].as_str() {
+        "--version" => {
+            println!("devfabric {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
         "-h" | "--help" | "help" => {
             print_help();
             Ok(())
@@ -150,6 +154,7 @@ fn print_help() {
     println!("\nGlobal Options (put these before the command):");
     println!("  --api-url <URL>       Override DevFabric API URL for this invocation");
     println!("  --config <PATH>       Load a specific JSON configuration file");
+    println!("  --version             Print the DevFabric CLI version");
     println!("\nCommands:");
     println!("  init [--global]       Create a DevFabric config file (no credentials stored)");
     println!("  config <subcommand>   Inspect or update endpoint preferences");

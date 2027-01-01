@@ -1,5 +1,5 @@
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Result};
 
@@ -75,7 +75,7 @@ fn run_with_args(args: &[String]) -> Result<()> {
 fn handle_config_command(
     args: &[String],
     cli_api_url: Option<&str>,
-    explicit_config: Option<&PathBuf>,
+    explicit_config: Option<&Path>,
 ) -> Result<()> {
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help") {
         print_config_help();
@@ -84,7 +84,7 @@ fn handle_config_command(
 
     match args[0].as_str() {
         "show" => {
-            let config = Config::load(cli_api_url, explicit_config.map(|p| p.as_path()))?;
+            let config = Config::load(cli_api_url, explicit_config)?;
             commands::config_show(&config)
         }
         "path" => commands::config_path(),
@@ -144,16 +144,32 @@ fn extract_global_flags(args: &[String]) -> Result<(Option<String>, Option<PathB
 
 fn print_help() {
     println!("DevFabric CLI - AI Developer Experience Platform");
-    println!("\nGlobal Options:");
+    println!("\nGlobal Options (put these before the command):");
     println!("  --api-url <URL>       Override DevFabric API URL for this invocation");
     println!("  --config <PATH>       Load a specific JSON configuration file");
     println!("\nCommands:");
     println!("  init [--global]       Create a DevFabric config file (no credentials stored)");
     println!("  config <subcommand>   Inspect or update endpoint preferences");
-    println!("  ai <prompt>           Send AI query about your codebase");
-    println!("  test                  Auto-generate test cases");
-    println!("  debug <err>           Debug a specific error message");
-    println!("  deploy                Deploy your project locally");
+    println!("\nPlaceholder Commands (print a message only; no request, analysis or deployment yet):");
+    println!("  ai <prompt>           Will send an AI query about your codebase");
+    println!("  test                  Will generate test cases");
+    println!("  debug <err>           Will debug a specific error message");
+    println!("  deploy                Will deploy your project locally");
+    println!("\nEnvironment Variables (optional):");
+    println!("  DEVFABRIC_API_URL     API URL; overrides config files, --api-url overrides it");
+    println!("  DEVFABRIC_API_KEY     API key; shown as set by 'config show', not used yet");
+    println!("\nExamples:");
+    println!("  devfabric init");
+    println!("  devfabric config show");
+    println!("  devfabric --api-url http://127.0.0.1:9000 config show");
+    println!("  devfabric --config .devfabric.json config show");
+    println!("\nPlaceholder Examples:");
+    println!("  devfabric ai \"Explain how config files are loaded\"");
+    println!("  devfabric test");
+    println!("  devfabric debug \"IndexError: list index out of range\"");
+    println!("  devfabric deploy");
+    println!("\nFrom a source checkout, run 'cargo run --' in devfabric-cli/ instead of 'devfabric'.");
+    println!("See 'devfabric config --help' for more config examples.");
     println!("\nBeta Program: https://devfabric.ai/beta");
     println!("Report Issues: https://github.com/devfabric/issues");
 }
@@ -164,4 +180,9 @@ fn print_config_help() {
     println!("  show                  Show effective configuration and precedence source");
     println!("  set-url [--global] <url>  Persist api_url to project or user config");
     println!("  path                  Show project and user config file locations");
+    println!("\nExamples:");
+    println!("  devfabric config show");
+    println!("  devfabric config set-url http://127.0.0.1:8000");
+    println!("  devfabric config set-url --global http://127.0.0.1:8000");
+    println!("  devfabric config path");
 }

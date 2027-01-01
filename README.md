@@ -28,6 +28,24 @@ DevFabric brings code explanation, potential bug detection, and test generation 
 
 The built-in analyzer uses local code inspection and heuristics. An optional OpenAI-compatible provider can be configured for LLM responses.
 
+## Why DevFabric?
+
+Many AI developer tools require paid subscriptions, mandatory cloud accounts, or third-party API keys before you can even run your first analysis. DevFabric is designed to give developers an immediate, transparent, and self-hostable alternative:
+
+- **Works without an API key:** Run code explanations, potential bug detection, and test-snippet generation out of the box using the built-in local heuristic analyzer—no paid subscription or LLM key required.
+- **Local-first & privacy-friendly:** By default, analysis runs locally on your own backend, keeping your code off external servers unless you explicitly opt in to an external LLM provider.
+- **Optional, vendor-neutral AI:** Need LLM-backed responses? Configure any OpenAI-compatible endpoint (`OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_MODEL`) on the backend without being locked into a single vendor.
+- **Unified multi-tool workspace:** Combines **Explain Code**, **Find Bugs**, and **Generate Tests** for Python, JavaScript, and TypeScript in one clean dashboard instead of splitting workflows across separate tools.
+- **Open-source & easy to self-host:** Licensed under the [MIT License](LICENSE) with a lightweight FastAPI + React stack (`python dev.py --run` locally or one-click import with [`vercel.json`](vercel.json)), so you can inspect, customize, and extend every part of the platform.
+
+| Feature | DevFabric | Typical Cloud-Only AI Tools |
+| --- | --- | --- |
+| **Works without an API key** | Yes (built-in local analyzer) | Usually no |
+| **Local / private by default** | Yes (code stays local unless LLM is configured) | No (code sent to external servers) |
+| **Provider flexibility** | Any OpenAI-compatible API (optional) | Often locked to one vendor |
+| **Open-source & self-hostable** | Yes (MIT License) | Often proprietary or hosted-only |
+| **Setup complexity** | Single command (`python dev.py --run`) | Account, billing, and key setup |
+
 ## What DevFabric aims to do
 
 - Help developers understand unfamiliar code and its structure.
@@ -130,6 +148,7 @@ Open `http://localhost:3000` to use DevFabric. The API runs at `http://127.0.0.1
 | --- | --- | --- |
 | `GET` | `/` | Service information and endpoint list |
 | `GET` | `/api/health` | Health and version information |
+| `GET` | `/api/ai/capabilities` | Supported languages, operations, and test frameworks |
 | `POST` | `/api/ai/explain` | Explain code and return quality suggestions |
 | `POST` | `/api/ai/debug` | Report selected potential issues |
 | `POST` | `/api/ai/generate-tests` | Generate test snippets |
@@ -154,6 +173,37 @@ Supported rule identifiers:
 - `long-function`: Python functions longer than 30 lines
 - `missing-error-handling`: Missing `try`/`except` or `try`/`catch` error handling
 - `var-declaration`: Use of `var` instead of `const` or `let` in JavaScript/TypeScript
+
+### Try the API with curl
+
+Start the backend with `python -m uvicorn app:app --reload`.
+These examples work without provider credentials using the built-in analyzer.
+
+**Health check**
+
+~~~bash
+curl http://127.0.0.1:8000/api/health
+~~~
+
+**Explain code**
+
+~~~bash
+curl -X POST http://127.0.0.1:8000/api/ai/explain -H "Content-Type: application/json" -d '{"code":"def add(a, b): return a + b","query":"explain","language":"python"}'
+~~~
+
+**Debug code**
+
+~~~bash
+curl -X POST http://127.0.0.1:8000/api/ai/debug -H "Content-Type: application/json" -d '{"code":"def divide(a, b): return a / b","query":"find potential bugs","language":"python"}'
+~~~
+
+**Generate tests**
+
+~~~bash
+curl -X POST http://127.0.0.1:8000/api/ai/generate-tests -H "Content-Type: application/json" -d '{"code":"def add(a, b): return a + b","language":"python","framework":"pytest"}'
+~~~
+
+Do not include API keys or other secrets in request payloads.
 
 ## Optional backend environment variables
 
@@ -180,6 +230,8 @@ Do not commit `.env` files or credentials.
 ## Deployment
 
 The repository includes a Vercel configuration in [`vercel.json`](vercel.json) for the frontend and backend services. Deployment requires importing the repository into Vercel and configuring any environment variables you need. LLM credentials are optional.
+
+The frontend publishes `sitemap.xml` and `robots.txt` at the site root. The sitemap lists the canonical public home page at `https://devfabric.vercel.app/`; the API and API documentation are excluded from crawler discovery because they are not public search landing pages. If the canonical deployment domain changes, update both files together. Robots directives are crawler guidance, not access controls.
 
 ## Project layout
 

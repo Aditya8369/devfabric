@@ -289,6 +289,10 @@ Paths must be project-relative: absolute paths and `..` segments are rejected, a
 
 Do not include API keys or other secrets in request payloads.
 
+### Reporting an API problem
+
+In your browser's developer tools, open **Network**, select the failed request, and copy `X-Request-ID` from **Response Headers**. Include it with the HTTP method, endpoint, and status in your bug report so maintainers can find the matching server log. Each request gets a fresh random UUID, including retries. Leave out source code, request bodies, and credentials.
+
 ## Test-generation response
 
 This request to `POST /api/ai/generate-tests`:

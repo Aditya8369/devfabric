@@ -3,6 +3,12 @@
 All tests run deterministically without external credentials or network access.
 """
 
+import logging
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from uuid import UUID
+
+import pytest
 import httpx
 from fastapi.testclient import TestClient
 
@@ -12,6 +18,83 @@ from unittest.mock import patch
 client = TestClient(app)
 
 
+@pytest.mark.parametrize(
+    "method, path, body, status",
+    [
+        ("GET", "/api/health", None, 200),
+        ("POST", "/api/ai/explain", {"code": " "}, 422),
+        ("GET", "/missing", None, 404),
+    ],
+)
+def test_request_id_on_api_responses(method, path, body, status):
+    response = client.request(
+        method, path, json=body,
+        headers={"Origin": "https://example.org", "X-Request-ID": "client-value"},
+    )
+    assert response.status_code == status
+    assert UUID(response.headers["X-Request-ID"]).version == 4
+    assert "X-Request-ID" in response.headers["access-control-expose-headers"]
+
+
+def test_handled_error_logs_response_id_without_source(monkeypatch, caplog):
+    def fail_analysis(**kwargs):
+        raise RuntimeError("test failure")
+
+    monkeypatch.setattr("app.analyze_snippet", fail_analysis)
+    with caplog.at_level(logging.INFO):
+        response = client.post("/api/ai/explain?private=value", json={"code": "secret_code()"})
+
+    assert response.status_code == 500
+    assert response.json() == {"detail": "Analysis failed: test failure"}
+    request_id = response.headers["X-Request-ID"]
+    assert UUID(request_id).version == 4
+    assert f"request_id={request_id} POST /api/ai/explain 500" in caplog.messages
+    assert "secret_code" not in caplog.text
+
+
+def test_uncaught_error_exposes_and_logs_request_id(monkeypatch, caplog):
+    def fail_capabilities(**kwargs):
+        raise RuntimeError("private error details")
+
+    monkeypatch.setattr("app.CapabilitiesResponse", fail_capabilities)
+    with TestClient(app, raise_server_exceptions=False) as browser, caplog.at_level(logging.INFO):
+        response = browser.get("/api/ai/capabilities", headers={"Origin": "https://example.org"})
+
+    assert response.status_code == 500
+    assert response.text == "Internal Server Error"
+    assert response.headers["content-type"].startswith("text/plain")
+    request_id = response.headers["X-Request-ID"]
+    assert UUID(request_id).version == 4
+    assert response.headers["access-control-allow-origin"] in ("*", "https://example.org")
+    assert "X-Request-ID" in response.headers["access-control-expose-headers"]
+    assert f"request_id={request_id} GET /api/ai/capabilities 500 error=RuntimeError" in caplog.messages
+    assert "private error details" not in caplog.text
+
+
+def test_cors_preflight_keeps_request_id():
+    response = client.options(
+        "/api/ai/explain",
+        headers={"Origin": "https://example.org", "Access-Control-Request-Method": "POST"},
+    )
+    assert response.status_code == 200
+    assert UUID(response.headers["X-Request-ID"]).version == 4
+
+
+def test_concurrent_requests_have_distinct_ids(monkeypatch):
+    # Hold both requests inside the endpoint until their IDs have been assigned.
+    barrier = Barrier(2, timeout=5)
+
+    def analyze(**kwargs):
+        barrier.wait()
+        return "ok", [], {}
+
+    monkeypatch.setattr("app.analyze_snippet", analyze)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        requests = [pool.submit(client.post, "/api/ai/explain", json={"code": "pass"}) for _ in range(2)]
+        responses = [request.result() for request in requests]
+
+    assert all(response.status_code == 200 for response in responses)
+    assert len({response.headers["X-Request-ID"] for response in responses}) == 2
 def test_explain_returns_complete_provider_revision():
     report = "Summary of the change.\n\n```python\ndef f():\n    return 2\n```"
     with patch("app._call_llm_provider", return_value=(report, None)):

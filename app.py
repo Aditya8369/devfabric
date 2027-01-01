@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import json
+import logging
 import os
 import posixpath
 import re
@@ -20,12 +21,14 @@ from typing import Any, Iterable, Optional
 from http import HTTPStatus
 from enum import Enum
 from typing import Any, Optional
+from uuid import uuid4
 
 from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException, Request
 from fastapi import FastAPI, HTTPException, Query
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from backend.js_parser import (
@@ -511,13 +514,45 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+
+# Keep this inside CORS so browsers can read the ID even on unexpected errors.
+@app.middleware("http")
+async def handle_uncaught_errors(request: Request, call_next):
+    try:
+        return await call_next(request)
+    except Exception as exc:
+        # Exception messages can contain submitted code.
+        request.state.error_type = type(exc).__name__
+        return PlainTextResponse("Internal Server Error", status_code=500)
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
     allow_credentials=CORS_ORIGINS != ["*"],
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Request-ID"],
 )
+
+logger = logging.getLogger("uvicorn.error.devfabric")
+
+
+@app.middleware("http")
+async def add_request_id(request: Request, call_next):
+    request.state.request_id = str(uuid4())
+    response = await call_next(request)
+    response.headers["X-Request-ID"] = request.state.request_id
+    # Only log known route templates, never arbitrary URL text or submitted code.
+    path = getattr(request.scope.get("route"), "path", "<unmatched>")
+    error_type = getattr(request.state, "error_type", None)
+    logger.log(
+        logging.ERROR if error_type else logging.INFO,
+        "request_id=%s %s %s %s%s",
+        request.state.request_id, request.method, path, response.status_code,
+        f" error={error_type}" if error_type else "",
+    )
+    return response
 
 
 # --- API Routes ---

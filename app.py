@@ -488,6 +488,256 @@ def analyze_snippet(
     return analysis, suggestions, metadata
 
 
+def _mask_js_ts_comments_and_strings(code: str) -> str:
+    """Replace JS/TS comments and string literals with spaces while preserving offsets."""
+    chars = list(code)
+    n = len(code)
+    i = 0
+    while i < n:
+        ch = code[i]
+        nxt = code[i + 1] if i + 1 < n else ""
+        if ch == "/" and nxt == "/":
+            chars[i] = " "
+            chars[i + 1] = " "
+            i += 2
+            while i < n and code[i] != "\n":
+                chars[i] = " "
+                i += 1
+            continue
+        if ch == "/" and nxt == "*":
+            chars[i] = " "
+            chars[i + 1] = " "
+            i += 2
+            while i < n:
+                if code[i] == "*" and i + 1 < n and code[i + 1] == "/":
+                    chars[i] = " "
+                    chars[i + 1] = " "
+                    i += 2
+                    break
+                if code[i] != "\n":
+                    chars[i] = " "
+                i += 1
+            continue
+        if ch in {"'", '"', "`"}:
+            quote = ch
+            chars[i] = " "
+            i += 1
+            while i < n:
+                c = code[i]
+                if c == "\\":
+                    chars[i] = " "
+                    if i + 1 < n and code[i + 1] != "\n":
+                        chars[i + 1] = " "
+                    i += 2
+                    continue
+                if c != "\n":
+                    chars[i] = " "
+                i += 1
+                if c == quote:
+                    break
+            continue
+        i += 1
+    return "".join(chars)
+
+
+def _find_matching_brace(text: str, open_idx: int) -> int:
+    """Return the index of the closing brace matching ``text[open_idx]``, or -1."""
+    depth = 0
+    for idx in range(open_idx, len(text)):
+        if text[idx] == "{":
+            depth += 1
+        elif text[idx] == "}":
+            depth -= 1
+            if depth == 0:
+                return idx
+    return -1
+
+
+def _strip_leading_decorators(text: str) -> str:
+    """Strip leading TypeScript ``@Decorator(...)`` annotations from a member header."""
+    s = text.lstrip()
+    while s.startswith("@"):
+        match = re.match(r"^@[A-Za-z_$][\w$.]*", s)
+        if not match:
+            break
+        pos = match.end()
+        while pos < len(s) and s[pos].isspace():
+            pos += 1
+        if pos < len(s) and s[pos] == "(":
+            depth = 0
+            while pos < len(s):
+                if s[pos] == "(":
+                    depth += 1
+                elif s[pos] == ")":
+                    depth -= 1
+                    if depth == 0:
+                        pos += 1
+                        break
+                pos += 1
+        s = s[pos:].lstrip()
+    return s
+
+
+def _strip_trailing_generics(text: str) -> str:
+    """Remove trailing ``<...>`` generic type parameters from a method prefix."""
+    s = text.rstrip()
+    if not s.endswith(">"):
+        return s
+    depth = 0
+    for idx in range(len(s) - 1, -1, -1):
+        if s[idx] == ">":
+            depth += 1
+        elif s[idx] == "<":
+            depth -= 1
+            if depth == 0:
+                return s[:idx].rstrip()
+    return s
+
+
+def _parse_ts_class_method_header(header: str, class_name: str) -> Optional[dict[str, Any]]:
+    """Parse a class member header into method metadata, or ``None`` if not a public method."""
+    cleaned = _strip_leading_decorators(header)
+    paren_idx = cleaned.find("(")
+    if paren_idx == -1:
+        return None
+
+    before_paren = cleaned[:paren_idx]
+    extra_tokens: list[str] = []
+
+    if "=" in before_paren:
+        if "=>" not in cleaned[paren_idx:]:
+            return None
+        lhs, rhs = before_paren.split("=", 1)
+        if ":" in lhs:
+            lhs = lhs.split(":", 1)[0]
+        extra_tokens = rhs.split()
+        before_name = lhs
+    elif ":" in before_paren:
+        return None
+    else:
+        before_name = _strip_trailing_generics(before_paren)
+
+    tokens = before_name.split()
+    if not tokens:
+        return None
+
+    method_name = tokens[-1]
+    modifiers = set(tokens[:-1])
+
+    if method_name == "constructor" or method_name.startswith("#"):
+        return None
+    if not re.fullmatch(r"[A-Za-z_$][\w$]*", method_name):
+        return None
+    if modifiers & {"private", "protected", "abstract", "get", "set"}:
+        return None
+
+    return {
+        "class_name": class_name,
+        "name": method_name,
+        "is_async": "async" in modifiers or "async" in extra_tokens,
+        "is_static": "static" in modifiers,
+    }
+
+
+def _extract_ts_class_methods(code: str) -> tuple[list[dict[str, Any]], list[tuple[int, int]]]:
+    """Discover public/async TypeScript class methods and return ``(methods, class_ranges)``."""
+    masked = _mask_js_ts_comments_and_strings(code)
+    methods: list[dict[str, Any]] = []
+    class_ranges: list[tuple[int, int]] = []
+    n = len(masked)
+
+    for match in re.finditer(r"\bclass\s+([A-Za-z_$][\w$]*)", masked):
+        start = match.start()
+        if start > 0 and masked[start - 1] == ".":
+            continue
+
+        class_name = match.group(1)
+        pos = match.end()
+        body_start = -1
+        while pos < n:
+            if masked[pos] == "{":
+                body_start = pos
+                break
+            if masked[pos] == ";":
+                break
+            pos += 1
+        if body_start == -1:
+            continue
+
+        body_end = _find_matching_brace(masked, body_start)
+        if body_end == -1:
+            continue
+
+        class_ranges.append((start, body_end + 1))
+
+        member_start = body_start + 1
+        paren_depth = 0
+        idx = body_start + 1
+        while idx < body_end:
+            ch = masked[idx]
+            if ch == "(":
+                paren_depth += 1
+            elif ch == ")":
+                paren_depth = max(0, paren_depth - 1)
+            elif paren_depth == 0 and ch == ";":
+                member_start = idx + 1
+            elif paren_depth == 0 and ch == "{":
+                header = masked[member_start:idx]
+                block_end = _find_matching_brace(masked, idx)
+                if block_end == -1:
+                    break
+                # Skip a following body block when a method uses an inline object return type.
+                next_idx = block_end + 1
+                while next_idx < body_end and masked[next_idx].isspace():
+                    next_idx += 1
+                if next_idx < body_end and masked[next_idx] == "{":
+                    second_end = _find_matching_brace(masked, next_idx)
+                    if second_end != -1:
+                        block_end = second_end
+
+                parsed = _parse_ts_class_method_header(header, class_name)
+                if parsed is not None:
+                    methods.append(parsed)
+                member_start = block_end + 1
+                idx = block_end
+            idx += 1
+
+    return methods, class_ranges
+
+
+def _build_js_ts_test_stub(
+    name: str,
+    is_async: bool = False,
+    class_name: Optional[str] = None,
+    is_static: bool = False,
+) -> str:
+    """Build a Jest/Vitest-style ``describe`` stub for a JS/TS function or class method."""
+    fn_prefix = "async () => {" if is_async else "() => {"
+    await_kw = "await " if is_async else ""
+    if class_name:
+        label = f"{class_name}.{name}"
+        if is_static:
+            call_hint = f"call {await_kw}{class_name}.{name}(...)"
+        else:
+            call_hint = f"const instance = new {class_name}(...); {await_kw}instance.{name}(...)"
+    else:
+        label = name
+        call_hint = f"call {await_kw}{name}(...)"
+
+    return (
+        f"describe('{label}', () => {{\n"
+        f"  it('handles expected input', {fn_prefix}\n"
+        f"    // TODO: {call_hint} and assert output\n"
+        f"    expect(true).toBe(true);\n"
+        f"  }});\n\n"
+        f"  it('handles edge cases', {fn_prefix}\n"
+        f"    // TODO: test empty, null, or invalid inputs\n"
+        f"    expect(true).toBe(true);\n"
+        f"  }});\n"
+        f"}});"
+    )
+
+
 def generate_test_cases(code: str, language: str, framework: str) -> tuple[list[str], dict[str, Any]]:
     """Generate unit test stubs using AST (Python) or regex patterns (JS/TS)."""
     prompt = (
@@ -540,20 +790,32 @@ def generate_test_cases(code: str, language: str, framework: str) -> tuple[list[
                 "# Fix the syntax error and regenerate tests."
             )
     else:
-        funcs = re.findall(r"(?:function\s+(\w+)|const\s+(\w+)\s*=\s*(?:async\s*)?\()", code)
-        names = [f[0] or f[1] for f in funcs if f[0] or f[1]]
-        for name in names[:6]:
+        class_methods, class_ranges = _extract_ts_class_methods(code)
+        masked = _mask_js_ts_comments_and_strings(code)
+        targets: list[dict[str, Any]] = []
+
+        for match in re.finditer(
+            r"(?:(?:async\s+)?function\s+(\w+)|const\s+(\w+)\s*=\s*(async\s*)?\()",
+            masked,
+        ):
+            pos = match.start()
+            if any(start <= pos < end for start, end in class_ranges):
+                continue
+            name = match.group(1) or match.group(2)
+            if name:
+                is_async = bool(match.group(3)) or match.group(0).lstrip().startswith("async ")
+                targets.append({"name": name, "is_async": is_async})
+
+        targets.extend(class_methods)
+
+        for target in targets[:6]:
             tests.append(
-                f"describe('{name}', () => {{\n"
-                f"  it('handles expected input', () => {{\n"
-                f"    // TODO: call {name}(...) and assert output\n"
-                f"    expect(true).toBe(true);\n"
-                f"  }});\n\n"
-                f"  it('handles edge cases', () => {{\n"
-                f"    // TODO: test empty, null, or invalid inputs\n"
-                f"    expect(true).toBe(true);\n"
-                f"  }});\n"
-                f"}});"
+                _build_js_ts_test_stub(
+                    name=target["name"],
+                    is_async=target.get("is_async", False),
+                    class_name=target.get("class_name"),
+                    is_static=target.get("is_static", False),
+                )
             )
 
     if not tests:

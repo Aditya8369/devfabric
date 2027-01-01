@@ -21,6 +21,43 @@
   --info: #58a6ff;
   --success-bg: rgba(46, 160, 67, 0.15);
   --success-border: #2ea043;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.24),
+    0 2px 6px rgba(0, 0, 0, 0.16), 0 1px 0 rgba(255, 255, 255, 0.04);
+  --shadow-md: 0 2px 4px rgba(0, 0, 0, 0.24),
+    0 6px 16px rgba(0, 0, 0, 0.18), 0 1px 0 rgba(255, 255, 255, 0.05);
+  --shadow-hover: 0 3px 6px rgba(0, 0, 0, 0.26),
+    0 8px 20px rgba(0, 0, 0, 0.22), 0 1px 0 rgba(255, 255, 255, 0.07);
+}
+
+/* Shared elevations for containers and interactive cards. */
+.shadow-sm {
+  box-shadow: var(--shadow-sm);
+}
+
+.shadow-md {
+  box-shadow: var(--shadow-md);
+}
+
+.shadow-interactive {
+  transition: box-shadow 180ms ease, border-color 180ms ease, background 180ms ease;
+}
+
+.shadow-interactive:focus-visible {
+  box-shadow: var(--shadow-hover);
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .shadow-interactive:hover {
+    box-shadow: var(--shadow-hover);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shadow-interactive {
+    transition: none;
+  }
 }
 
 body {
@@ -47,6 +84,15 @@ body {
   font-size: 2.5rem;
   letter-spacing: -0.02em;
   margin-bottom: 10px;
+}
+
+.hero-mark {
+  display: inline-block;
+  margin-bottom: 8px;
+}
+
+.hero-mark img {
+  display: block;
 }
 
 .subtitle {
@@ -107,7 +153,6 @@ body {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  transition: border-color 0.2s, background 0.2s;
 }
 
 .op-card:hover {
@@ -176,6 +221,25 @@ input:focus {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.live-analysis-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  cursor: pointer;
+}
+
+.live-analysis-option input {
+  width: auto;
+  padding: 0;
+  accent-color: var(--accent);
+}
+
+.live-analysis-note {
+  color: var(--muted);
+  font-size: 0.85rem;
 }
 
 .context-row label {

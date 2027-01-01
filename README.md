@@ -130,11 +130,43 @@ Open `http://localhost:3000` to use DevFabric. The API runs at `http://127.0.0.1
 | --- | --- | --- |
 | `GET` | `/` | Service information and endpoint list |
 | `GET` | `/api/health` | Health and version information |
+| `GET` | `/api/ai/capabilities` | Supported languages, operations, and test frameworks |
 | `POST` | `/api/ai/explain` | Explain code and return quality suggestions |
 | `POST` | `/api/ai/debug` | Report selected potential issues |
 | `POST` | `/api/ai/generate-tests` | Generate test snippets |
 
 The API accepts Python, JavaScript, and TypeScript code. See `/docs` for request and response schemas.
+
+### Try the API with curl
+
+Start the backend with `python -m uvicorn app:app --reload`.
+These examples work without provider credentials using the built-in analyzer.
+
+**Health check**
+
+~~~bash
+curl http://127.0.0.1:8000/api/health
+~~~
+
+**Explain code**
+
+~~~bash
+curl -X POST http://127.0.0.1:8000/api/ai/explain -H "Content-Type: application/json" -d '{"code":"def add(a, b): return a + b","query":"explain","language":"python"}'
+~~~
+
+**Debug code**
+
+~~~bash
+curl -X POST http://127.0.0.1:8000/api/ai/debug -H "Content-Type: application/json" -d '{"code":"def divide(a, b): return a / b","query":"find potential bugs","language":"python"}'
+~~~
+
+**Generate tests**
+
+~~~bash
+curl -X POST http://127.0.0.1:8000/api/ai/generate-tests -H "Content-Type: application/json" -d '{"code":"def add(a, b): return a + b","language":"python","framework":"pytest"}'
+~~~
+
+Do not include API keys or other secrets in request payloads.
 
 ## Test-generation response
 
@@ -169,8 +201,8 @@ returns the following from the local analyzer (no LLM provider configured):
 | --- | --- |
 | `tests` | List of text snippets. |
 | `count` | Length of `tests`, not the number of test functions or cases. Above, one snippet holds two test functions. |
-| `language` | The requested language in lowercase (default `python`). |
-| `framework` | The requested framework in lowercase (default `pytest`). It is a label and is not validated: local Python templates are always pytest-style, and local templates for other languages always use Jest-style `describe`/`it`. |
+| `language` | The requested language in lowercase: `python` (default), `javascript` or `typescript`. Other values get a `422` error. |
+| `framework` | The framework in lowercase. Python accepts `pytest` (default) and `unittest`; JavaScript and TypeScript accept `jest` (default), `vitest` and `mocha`. Other values get a `422` error. The choice does not change the local template: Python ones are always pytest-style, and JavaScript and TypeScript ones use Jest-style `describe`/`it`. |
 | `metadata.provider` | `local-analyzer` or `openai-compatible`. |
 | `metadata.model` | Configured model name. Present only with `openai-compatible`. |
 | `metadata.provider_error` | Error text from a failed provider call. Present only when the request fell back to `local-analyzer`. |
@@ -179,7 +211,7 @@ returns the following from the local analyzer (no LLM provider configured):
 How many snippets you get depends on who generated them:
 
 - **Local, Python:** one per top-level function or class. Methods do not get their own snippets.
-- **Local, other languages:** one per `function name` or `const name = (...)` match, up to six.
+- **Local, JavaScript and TypeScript:** one per `function name` or `const name = (...)` match outside classes, plus one per public class method, up to six in total.
 - **Local, nothing to generate:** if no match is found or Python code has a syntax error, `tests` holds an explanatory comment and `count` is `1`.
 - **LLM provider:** the whole reply is a single string, so `count` is `1` even if it contains several tests.
 

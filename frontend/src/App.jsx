@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import './App.css';
+import './scrollbars.css';
 
 const SAMPLE_SNIPPETS = {
   python: `def fetch_user_scores(users=[]):

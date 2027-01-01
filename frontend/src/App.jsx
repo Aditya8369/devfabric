@@ -107,6 +107,11 @@ function App() {
   };
 
   const handleClear = () => {
+    pendingLive.current?.cancel();
+    pendingLive.current = null;
+    activeRequest.current?.abort();
+    activeRequest.current = null;
+    setLoading(false);
     setCode('');
     setContext('');
     setResponse(null);

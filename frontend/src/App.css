@@ -60,6 +60,12 @@
   }
 }
 
+html,
+body {
+  overflow-x: hidden;
+  -webkit-text-size-adjust: 100%;
+}
+
 body {
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   background: var(--bg);
@@ -181,9 +187,15 @@ body {
   align-items: center;
 }
 
+.controls select,
+.controls .btn-secondary {
+  min-height: 38px;
+}
+
 select,
 input,
 textarea {
+  max-width: 100%;
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -332,6 +344,7 @@ input:focus {
 }
 
 .output-block {
+  max-width: 100%;
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -339,6 +352,7 @@ input:focus {
   overflow-x: auto;
   white-space: pre-wrap;
   word-break: break-word;
+  overflow-wrap: anywhere;
   font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
   font-size: 0.86rem;
   margin-bottom: 14px;
@@ -388,6 +402,8 @@ input:focus {
 
 .issue-meta {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
   margin-bottom: 6px;
 }
@@ -484,6 +500,67 @@ input:focus {
   text-align: center;
 }
 
+@media (min-width: 1280px) {
+  .hero {
+    padding: 52px 24px 36px;
+  }
+
+  .container {
+    max-width: 1120px;
+    padding: 32px 24px 56px;
+    gap: 24px;
+  }
+
+  .footer-inner {
+    max-width: 1120px;
+  }
+
+  .footer-grid {
+    max-width: 1000px;
+  }
+}
+
+@media (max-width: 1024px) {
+  .hero {
+    padding: 36px 20px 28px;
+  }
+
+  .container {
+    padding: 24px 20px 44px;
+  }
+}
+
+@media (max-width: 768px) {
+  .hero {
+    padding: 32px 18px 24px;
+  }
+
+  .hero h1 {
+    font-size: 2.1rem;
+  }
+
+  .subtitle {
+    font-size: 0.96rem;
+  }
+
+  .container {
+    padding: 20px 16px 36px;
+    gap: 16px;
+  }
+
+  .card {
+    padding: 18px;
+  }
+
+  .op-grid {
+    gap: 10px;
+  }
+
+  .footer-grid {
+    gap: 28px;
+  }
+}
+
 @media (max-width: 720px) {
   .op-grid {
     grid-template-columns: 1fr;
@@ -495,15 +572,94 @@ input:focus {
 }
 
 @media (max-width: 520px) {
+  .hero {
+    padding: 26px 14px 20px;
+  }
+
+  .hero h1 {
+    font-size: 1.85rem;
+  }
+
+  .subtitle {
+    font-size: 0.92rem;
+    line-height: 1.5;
+  }
+
+  .container {
+    padding: 16px 12px 28px;
+    gap: 14px;
+  }
+
+  .card {
+    padding: 16px 14px;
+    border-radius: 8px;
+  }
+
+  .controls {
+    width: 100%;
+  }
+
+  .controls select {
+    flex: 1;
+    min-width: 0;
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  .controls .btn-secondary,
+  .response .btn-secondary {
+    min-height: 44px;
+    white-space: nowrap;
+  }
+
+  input {
+    font-size: 16px;
+    min-height: 44px;
+  }
+
+  textarea {
+    min-height: 180px;
+    padding: 12px;
+    font-size: 0.85rem;
+  }
+
+  .op-card {
+    min-height: 44px;
+    padding: 12px 14px;
+  }
+
+  .action-row {
+    justify-content: stretch;
+  }
+
+  .action-row .btn-primary {
+    width: 100%;
+    min-height: 44px;
+  }
+
+  .output-block {
+    padding: 12px;
+    font-size: 0.82rem;
+  }
+
   .footer {
-    padding-right: 20px;
-    padding-left: 20px;
+    margin-top: 24px;
+    padding: 32px 16px 20px;
+  }
+
+  .footer-brand {
+    margin-bottom: 24px;
   }
 
   .footer-grid {
     grid-template-columns: 1fr;
     gap: 22px;
     text-align: center;
+  }
+
+  .footer a:not(.footer-logo) {
+    display: inline-block;
+    padding: 4px 0;
   }
 }
 

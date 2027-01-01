@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import './App.css';
+import TryItNow from './TryItNow';
 import QuickStart from './QuickStart';
 import ResultsComparison from './ResultsComparison';
 import KeyboardShortcuts, { ANALYZE_SHORTCUT, ShortcutBadge, ShortcutTooltip } from './KeyboardShortcuts';
@@ -487,6 +488,7 @@ function App() {
         storageWarning={storageWarning}
       />
       <main className="container">
+        <section className="card" id="operations" tabIndex={-1} aria-label="Choose operation">
         <section className="card shadow-md" id="operations">
           <div className="card-header">
             <h2>1. Choose Operation</h2>
@@ -848,6 +850,7 @@ function App() {
             )}
           </section>
         )}
+        <TryItNow />
       </main>
       </div>
 

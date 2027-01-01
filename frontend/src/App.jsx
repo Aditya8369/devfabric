@@ -6,6 +6,7 @@ import {
   downloadMarkdownFile,
 } from './reportExport';
 import { debounce } from './debounce';
+import { readEventStream } from './readEventStream';
 
 const SAMPLE_SNIPPETS = {
   python: `def fetch_user_scores(users=[]):
@@ -92,6 +93,8 @@ function App() {
   const [copied, setCopied] = useState(false);
   const [downloaded, setDownloaded] = useState(false);
   const [liveAnalysis, setLiveAnalysis] = useState(false);
+  const [streaming, setStreaming] = useState(false);
+  const [streamActive, setStreamActive] = useState(false);
   const activeRequest = useRef(null);
   const pendingLive = useRef(null);
 
@@ -145,13 +148,33 @@ function App() {
           };
 
     try {
-      const res = await fetch(selectedOp.endpoint, {
+      const useStream = streaming && operation === 'explain';
+      setStreamActive(useStream);
+      const res = await fetch(useStream ? '/api/ai/explain/stream' : selectedOp.endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
         signal: controller.signal,
       });
 
+      if (res.ok && useStream) {
+        let complete = false;
+        let partial = '';
+        await readEventStream(res, (event, data) => {
+          if (controller.signal.aborted || activeRequest.current !== controller) return;
+          if (event === 'delta') {
+            partial += data.text;
+            setResultType('explain');
+            setResponse({ analysis: partial, suggestions: [], metadata: { provider: 'openai-compatible' } });
+          } else if (event === 'result') {
+            complete = true;
+            setResultType('explain');
+            setResponse(data);
+          }
+        });
+        if (!complete) throw new Error('Analysis stream ended before completion.');
+        return;
+      }
       const data = await res.json().catch(() => ({}));
 
       if (!res.ok) {
@@ -171,6 +194,7 @@ function App() {
       }
     } catch (err) {
       if (!controller.signal.aborted && activeRequest.current === controller) {
+        if (streaming && operation === 'explain') setResponse(null);
         setError(
           err.message ||
             'Unable to reach the DevFabric API. Make sure the backend server is running.'
@@ -180,9 +204,10 @@ function App() {
       if (activeRequest.current === controller) {
         activeRequest.current = null;
         setLoading(false);
+        setStreamActive(false);
       }
     }
-  }, []);
+  }, [streaming]);
 
   useEffect(() => {
     if (!liveAnalysis || !code.trim()) return undefined;
@@ -377,6 +402,10 @@ function App() {
           <p className="live-analysis-note">
             When enabled, code is sent for analysis after you pause typing.
           </p>
+          <label className="live-analysis-option">
+            <input type="checkbox" checked={streaming} onChange={e => setStreaming(e.target.checked)} />
+            Stream explanations
+          </label>
 
           {operation !== 'generate-tests' && (
             <div className="context-row">
@@ -417,7 +446,16 @@ function App() {
           </div>
         )}
 
-        {loading && (
+        {streamActive && (
+          <button type="button" className="btn-secondary" onClick={() => {
+            activeRequest.current?.abort();
+            activeRequest.current = null;
+            setLoading(false);
+            setStreamActive(false);
+            setResponse(null);
+          }}>Cancel stream</button>
+        )}
+        {loading && !response && (
           <section
             className="card response skeleton-card"
             aria-busy="true"

@@ -123,4 +123,57 @@ export function getPendingTasks(tasks: Task[]): Task[] {
   return [...new Set(values)];
 }`,
   },
+  {
+    id: 'java-greeting', language: 'java', category: 'Data Processing', name: 'User greeting',
+    code: `import java.util.List;
+
+public class UserGreeting {
+    public static String greetUser(String name) {
+        if (name == "admin") {
+            System.out.println("Admin login detected");
+        }
+        try {
+            return "Hello, " + name.trim();
+        } catch (Exception e) {
+            return "Hello, Guest";
+        }
+    }
+}`,
+  },
+  {
+    id: 'cpp-buffer', language: 'cpp', category: 'Algorithm', name: 'Score buffer',
+    code: `#include <iostream>
+#include <cstring>
+
+using namespace std;
+
+int* createScoreBuffer(const char* label) {
+    char buf[16];
+    strcpy(buf, label);
+    cout << "Buffer: " << buf << endl;
+    return new int[4];
+}`,
+  },
+  {
+    id: 'go-port', language: 'go', category: 'API Handler', name: 'Parse port',
+    code: `package main
+
+import (
+\t"fmt"
+\t"strconv"
+)
+
+type User struct {
+\tName string
+}
+
+func parsePort(raw string) int {
+\tport, _ := strconv.Atoi(raw)
+\tif port <= 0 {
+\t\tpanic("invalid port")
+\t}
+\tfmt.Println("Using port:", port)
+\treturn port
+}`,
+  },
 ];

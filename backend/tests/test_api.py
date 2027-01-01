@@ -210,6 +210,127 @@ def test_debug_javascript_loose_equality():
     assert data["count"] >= 2
 
 
+def test_explain_java_code_locally():
+    code = (
+        'import java.util.List;\n'
+        'public class Greeter {\n'
+        '    public static String greet(String name) {\n'
+        '        if (name == "admin") {\n'
+        '            System.out.println("hi");\n'
+        '        }\n'
+        '        return name;\n'
+        '    }\n'
+        '}\n'
+    )
+    response = client.post(
+        "/api/ai/explain",
+        json={"code": code, "query": "explain", "language": "java"},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert "Local Java Analyzer" in data["analysis"]
+    assert "Greeter" in data["analysis"]
+    assert "greet()" in data["analysis"]
+
+
+def test_generate_tests_and_debug_java():
+    code = (
+        'public class Calculator {\n'
+        '    public int add(int a, int b) { return a + b; }\n'
+        '}\n'
+    )
+    gen_res = client.post(
+        "/api/ai/generate-tests",
+        json={"code": code, "language": "java", "framework": "junit"},
+    )
+    assert gen_res.status_code == 200
+    gen_data = gen_res.json()
+    assert gen_data["count"] == 1
+    assert "@Test" in gen_data["tests"][0]
+    assert "add_happyPath" in gen_data["tests"][0]
+
+    dbg_res = client.post(
+        "/api/ai/debug",
+        json={
+            "code": 'if (name == "admin") { System.out.println(name); }',
+            "query": "debug",
+            "language": "java",
+        },
+    )
+    assert dbg_res.status_code == 200
+    dbg_data = dbg_res.json()
+    assert dbg_data["count"] >= 2
+
+
+def test_explain_generate_tests_and_debug_cpp():
+    code = (
+        "#include <iostream>\n"
+        "using namespace std;\n"
+        "int* makeBuffer(const char* src) {\n"
+        "    char dst[16];\n"
+        "    strcpy(dst, src);\n"
+        "    return new int[4];\n"
+        "}\n"
+    )
+    exp_res = client.post(
+        "/api/ai/explain",
+        json={"code": code, "query": "explain", "language": "cpp"},
+    )
+    assert exp_res.status_code == 200
+    assert "Local C++ Analyzer" in exp_res.json()["analysis"]
+    assert "makeBuffer()" in exp_res.json()["analysis"]
+
+    gen_res = client.post(
+        "/api/ai/generate-tests",
+        json={"code": code, "language": "cpp", "framework": "googletest"},
+    )
+    assert gen_res.status_code == 200
+    assert "TEST(MakeBufferTest, HappyPath)" in gen_res.json()["tests"][0]
+
+    dbg_res = client.post(
+        "/api/ai/debug",
+        json={"code": code, "query": "debug", "language": "cpp"},
+    )
+    assert dbg_res.status_code == 200
+    assert dbg_res.json()["count"] >= 3
+
+
+def test_explain_generate_tests_and_debug_go():
+    code = (
+        'package main\n'
+        'import "fmt"\n'
+        'type Server struct { Port int }\n'
+        'func startServer(raw string) int {\n'
+        '    n, _ := fmt.Println(raw)\n'
+        '    if n == 0 { panic("failed") }\n'
+        '    return n\n'
+        '}\n'
+    )
+    exp_res = client.post(
+        "/api/ai/explain",
+        json={"code": code, "query": "explain", "language": "go"},
+    )
+    assert exp_res.status_code == 200
+    exp_data = exp_res.json()
+    assert "Local Go Analyzer" in exp_data["analysis"]
+    assert "Server" in exp_data["analysis"]
+    assert "startServer()" in exp_data["analysis"]
+
+    gen_res = client.post(
+        "/api/ai/generate-tests",
+        json={"code": code, "language": "go", "framework": "testing"},
+    )
+    assert gen_res.status_code == 200
+    assert "func TestStartServer(t *testing.T)" in gen_res.json()["tests"][0]
+
+    dbg_res = client.post(
+        "/api/ai/debug",
+        json={"code": code, "query": "debug", "language": "go"},
+    )
+    assert dbg_res.status_code == 200
+    assert dbg_res.json()["count"] >= 3
+
+
 def test_explain_typescript_constructs_and_generics():
     code = '''
 import type { User } from "./models";
@@ -461,7 +582,7 @@ def test_explain_provider_http_error_fallback_omits_sensitive_url(monkeypatch):
     data = response.json()
     assert data["metadata"]["provider"] == "local-analyzer"
     assert data["metadata"]["fallback"] is True
-    assert data["metadata"]["provider_error"] == "Provider returned HTTP 401 (Unauthorized)."
+    assert data["metadata"]["provider_error"] == "Provider rejected the credentials. (HTTP 401)"
     assert "private.example.com" not in data["metadata"]["provider_error"]
     assert "leak" not in data["metadata"]["provider_error"]
 
@@ -519,7 +640,7 @@ def test_explain_provider_empty_content_sets_fallback_metadata(monkeypatch):
     data = response.json()
     assert data["metadata"]["provider"] == "local-analyzer"
     assert data["metadata"]["fallback"] is True
-    assert data["metadata"]["provider_error"] == "Provider returned an empty response."
+    assert data["metadata"]["provider_error"] == "Provider returned an invalid response."
 
 
 def test_explain_provider_http_error_ignores_custom_reason_phrase(monkeypatch):
@@ -544,7 +665,7 @@ def test_explain_provider_http_error_ignores_custom_reason_phrase(monkeypatch):
     data = response.json()
     assert data["metadata"]["provider"] == "local-analyzer"
     assert data["metadata"]["fallback"] is True
-    assert data["metadata"]["provider_error"] == "Provider returned HTTP 502 (Bad Gateway)."
+    assert data["metadata"]["provider_error"] == "Provider returned an unsuccessful response. (HTTP 502)"
     assert "Leaky" not in data["metadata"]["provider_error"]
     assert "internal.local" not in data["metadata"]["provider_error"]
 def test_debug_can_disable_selected_python_rules():
@@ -717,7 +838,7 @@ def test_capabilities_endpoint_matches_validation_and_routes():
     assert response.status_code == 200
     data = response.json()
 
-    assert data["languages"] == ["python", "javascript", "typescript"]
+    assert data["languages"] == ["python", "javascript", "typescript", "java", "cpp", "go"]
     assert set(data["test_frameworks"].keys()) == set(data["languages"])
     assert data["max_code_length"] > 0
 

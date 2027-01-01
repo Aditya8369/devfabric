@@ -1,3 +1,18 @@
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import './App.css';
+import AnalysisHistory, { HISTORY_KEY, HISTORY_LIMIT, readHistory } from './AnalysisHistory';
+import { debounce } from './debounce';
+import { readEventStream } from './readEventStream';
+import {
+  hasReportedLine,
+  resolveValidLineNumber,
+  splitSourceLines,
+} from './debugLines';
+import {
+  buildMarkdownReport,
+  buildReportFilename,
+  downloadMarkdownFile,
+} from './reportExport';
 import React, { useCallback, useRef, useState } from 'react';
 import './App.css';
 import { ToastContainer } from './components/Toast';
@@ -46,6 +61,26 @@ import KeyboardShortcuts, { ANALYZE_SHORTCUT, ShortcutBadge, ShortcutTooltip } f
 
 import { CODE_EXAMPLES, EXAMPLE_CATEGORIES } from './codeExamples';
 
+const ResultsPanel = lazy(() => import('./ResultsPanel'));
+
+class ResultsBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false };
+  }
+
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return <p className="card" role="alert">Unable to render results panel.</p>;
+    }
+    return this.props.children;
+  }
+}
+
 const OPERATIONS = [
   {
     id: 'explain',
@@ -85,6 +120,15 @@ const TEST_FRAMEWORKS = {
     { value: 'vitest', label: 'Vitest' },
     { value: 'mocha', label: 'Mocha' },
   ],
+  java: [
+    { value: 'junit', label: 'JUnit 5' },
+  ],
+  cpp: [
+    { value: 'googletest', label: 'GoogleTest' },
+  ],
+  go: [
+    { value: 'testing', label: 'Go testing' },
+  ],
 };
 
 function formatFallbackDetail(detail) {
@@ -103,9 +147,7 @@ function App() {
   const [code, setCode] = useState(CODE_EXAMPLES[0].code);
   const [language, setLanguage] = useState('python');
   const [exampleId, setExampleId] = useState('');
-  const [code, setCode] = useState(SAMPLE_SNIPPETS.python);
   const [submittedCode, setSubmittedCode] = useState('');
-  const [language, setLanguage] = useState('python');
   const [framework, setFramework] = useState('pytest');
   const [operation, setOperation] = useState('explain');
   const [context, setContext] = useState('');
@@ -431,6 +473,16 @@ function App() {
     setError('');
   };
 
+  const handleLoadSample = () => {
+    const sample = CODE_EXAMPLES.find((item) => item.language === language) || CODE_EXAMPLES[0];
+    if (sample) {
+      setCode(sample.code);
+      setExampleId(sample.id);
+      setError('');
+    }
+  };
+
+  const runAnalysis = useCallback(async ({ code, language, operation, context, framework }, controller = new AbortController()) => {
   const handleClear = () => {
     pendingLive.current?.cancel();
     pendingLive.current = null;
@@ -514,6 +566,7 @@ function App() {
             language: requestSnapshot.language,
             code,
             language,
+            framework,
             framework: language === 'python' ? 'pytest' : 'jest',
             local_only: localOnly,
             framework: targetFramework,
@@ -677,7 +730,6 @@ function App() {
         setStreamActive(false);
       }
     }
-  }, [streaming]);
   }, [cancelInFlightRequest, streaming]);
 
   useEffect(() => {
@@ -721,7 +773,7 @@ function App() {
       const prevIndex = (index - 1 + debugDetails.length) % debugDetails.length;
       findingButtonRefs.current[prevIndex]?.focus();
     }
-  }, [code, context, language, operation, selectedOp]);
+  };
 
   useEffect(() => {
     const onKeyDown = (event) => {
@@ -912,9 +964,7 @@ function App() {
           }}
         />
         <HowItWorks />
-        <section className="card" id="operations">
-        <section className="card" id="operations" tabIndex={-1} aria-label="Choose operation">
-        <section className="card shadow-md" id="operations">
+        <section className="card shadow-md" id="operations" tabIndex={-1} aria-label="Choose operation">
           <div className="card-header">
             <h2>1. What do you want to do?</h2>
             <h2 id="operations-heading">1. Choose Operation</h2>
@@ -969,6 +1019,9 @@ function App() {
                 <option value="python">Python</option>
                 <option value="javascript">JavaScript</option>
                 <option value="typescript">TypeScript</option>
+                <option value="java">Java</option>
+                <option value="cpp">C++</option>
+                <option value="go">Go</option>
               </select>
               <button type="button" className="btn-secondary transition-interactive hover-press" onClick={handleLoadSample}>
               <select
@@ -1297,7 +1350,8 @@ function App() {
         )}
 
         {response && (
-          <ResultsBoundary>
+          <>
+            <ResultsBoundary>
             <Suspense fallback={<p className="card" role="status">Loading results...</p>}>
               <ResultsPanel response={response} resultType={resultType} onError={setError} />
             </Suspense>
@@ -1529,6 +1583,7 @@ function App() {
               </>
             )}
           </section>
+          </>
         )}
         <TryItNow />
       </main>

@@ -1,3 +1,27 @@
+import React, { lazy, Suspense, useState } from 'react';
+import './App.css';
+import './ResultsPanel.css';
+
+const ResultsPanel = lazy(() => import('./ResultsPanel'));
+
+class ResultsBoundary extends React.Component {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    if (this.state.failed) {
+      return (
+        <div className="alert-error" role="alert">
+          Results could not be loaded. <button type="button" className="btn-secondary" onClick={() => window.location.reload()}>Reload page</button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import './App.css';
 import { debounce } from './debounce';
@@ -575,6 +599,11 @@ function App() {
         )}
 
         {response && (
+          <ResultsBoundary>
+            <Suspense fallback={<p className="card" role="status">Loading results...</p>}>
+              <ResultsPanel response={response} resultType={resultType} onError={setError} />
+            </Suspense>
+          </ResultsBoundary>
           <section className="card response shadow-md" aria-live="polite">
             <div className="card-header">
               <div className="response-title">

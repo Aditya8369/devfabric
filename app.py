@@ -9,6 +9,7 @@ so the API works out-of-the-box without external credentials.
 from __future__ import annotations
 
 import ast
+import json
 import os
 import re
 from datetime import datetime, timezone
@@ -18,6 +19,7 @@ import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from backend.js_parser import (
@@ -355,6 +357,87 @@ async def debug_code(query: CodeQuery):
 
 
 # --- AI Provider Boundary ---
+def _explanation_prompt(code: str, query: str, context: str, language: str) -> str:
+    return (
+        f"You are a senior {language} developer. Analyze this code snippet.\n\n"
+        f"```{language}\n{code[:6000]}\n```\n\n"
+        f"Query: {query or 'Explain this code'}\n"
+        f"Context: {context or 'General code review'}\n\n"
+        "Include: 1) Clear summary, 2) Key components/logic, 3) Practical suggestions."
+    )
+
+
+def _stream_event(event: str, data: Any) -> str:
+    return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+
+@app.post("/api/ai/explain/stream")
+async def stream_explanation(query: CodeQuery):
+    """Stream explanation deltas followed by a complete AIResponse."""
+    async def events():
+        key = os.getenv("OPENAI_API_KEY", "").strip()
+        model = os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip()
+        content = ""
+        failed = False
+        if key:
+            try:
+                async with httpx.AsyncClient(timeout=20.0) as client:
+                    async with client.stream(
+                        "POST",
+                        f"{os.getenv('OPENAI_BASE_URL', 'https://api.openai.com/v1').rstrip('/')}/chat/completions",
+                        headers={"Authorization": f"Bearer {key}"},
+                        json={
+                            "model": model,
+                            "messages": [
+                                {"role": "system", "content": "You are DevFabric, a concise, accurate software engineering assistant. Respond in clear markdown."},
+                                {"role": "user", "content": _explanation_prompt(query.code, query.query, query.context, query.language)},
+                            ],
+                            "max_tokens": 700,
+                            "temperature": 0.2,
+                            "stream": True,
+                        },
+                    ) as response:
+                        response.raise_for_status()
+                        finished = False
+                        async for line in response.aiter_lines():
+                            if not line.startswith("data:"):
+                                continue
+                            payload = line[5:].strip()
+                            if payload == "[DONE]":
+                                finished = True
+                                break
+                            chunk = json.loads(payload)
+                            choices = chunk.get("choices", [])
+                            if choices:
+                                delta = choices[0].get("delta", {}).get("content")
+                                if isinstance(delta, str) and delta:
+                                    content += delta
+                                    yield _stream_event("delta", {"text": delta})
+                        if not finished or not content.strip():
+                            failed = True
+            except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+                failed = True
+
+        if key and not failed:
+            analysis = content.strip()
+            suggestions = ["Review AI suggestions before applying them to production code."]
+            metadata = {"provider": "openai-compatible", "model": model}
+        else:
+            if query.language == "python":
+                analysis, suggestions = _explain_python_locally(query.code, query.query, query.context)
+            else:
+                analysis, suggestions = _explain_generic_locally(query.code, query.query, query.context, query.language)
+            metadata = {"provider": "local-analyzer"}
+            if failed:
+                metadata["provider_error"] = "Provider stream failed."
+                analysis += "\n\n> Note: Provider streaming failed; fell back to the local static analyzer."
+        metadata.update(query_type=query.query, language=query.language,
+                        code_length=len(query.code), line_count=len(query.code.splitlines()))
+        yield _stream_event("result", AIResponse(analysis=analysis, suggestions=suggestions, metadata=metadata).model_dump())
+
+    return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+
+
 def _call_llm_provider(prompt: str) -> tuple[Optional[str], Optional[str]]:
     """Call an optional OpenAI-compatible chat completions endpoint.
 
@@ -628,13 +711,7 @@ def analyze_snippet(
     language: str = "python",
 ) -> tuple[str, list[str], dict[str, Any]]:
     """Analyze code using configured LLM provider or deterministic local analyzer."""
-    prompt = (
-        f"You are a senior {language} developer. Analyze this code snippet.\n\n"
-        f"```{language}\n{code[:6000]}\n```\n\n"
-        f"Query: {query or 'Explain this code'}\n"
-        f"Context: {context or 'General code review'}\n\n"
-        "Include: 1) Clear summary, 2) Key components/logic, 3) Practical suggestions."
-    )
+    prompt = _explanation_prompt(code, query, context, language)
 
     ai_result, provider_error = _call_llm_provider(prompt)
     if ai_result:

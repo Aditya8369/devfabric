@@ -3,6 +3,12 @@
 All tests run deterministically without external credentials or network access.
 """
 
+import logging
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from uuid import UUID
+
+import pytest
 import httpx
 from fastapi.testclient import TestClient
 
@@ -12,6 +18,83 @@ from unittest.mock import patch
 client = TestClient(app)
 
 
+@pytest.mark.parametrize(
+    "method, path, body, status",
+    [
+        ("GET", "/api/health", None, 200),
+        ("POST", "/api/ai/explain", {"code": " "}, 422),
+        ("GET", "/missing", None, 404),
+    ],
+)
+def test_request_id_on_api_responses(method, path, body, status):
+    response = client.request(
+        method, path, json=body,
+        headers={"Origin": "https://example.org", "X-Request-ID": "client-value"},
+    )
+    assert response.status_code == status
+    assert UUID(response.headers["X-Request-ID"]).version == 4
+    assert "X-Request-ID" in response.headers["access-control-expose-headers"]
+
+
+def test_handled_error_logs_response_id_without_source(monkeypatch, caplog):
+    def fail_analysis(**kwargs):
+        raise RuntimeError("test failure")
+
+    monkeypatch.setattr("app.analyze_snippet", fail_analysis)
+    with caplog.at_level(logging.INFO):
+        response = client.post("/api/ai/explain?private=value", json={"code": "secret_code()"})
+
+    assert response.status_code == 500
+    assert response.json() == {"detail": "Analysis failed: test failure"}
+    request_id = response.headers["X-Request-ID"]
+    assert UUID(request_id).version == 4
+    assert f"request_id={request_id} POST /api/ai/explain 500" in caplog.messages
+    assert "secret_code" not in caplog.text
+
+
+def test_uncaught_error_exposes_and_logs_request_id(monkeypatch, caplog):
+    def fail_capabilities(**kwargs):
+        raise RuntimeError("private error details")
+
+    monkeypatch.setattr("app.CapabilitiesResponse", fail_capabilities)
+    with TestClient(app, raise_server_exceptions=False) as browser, caplog.at_level(logging.INFO):
+        response = browser.get("/api/ai/capabilities", headers={"Origin": "https://example.org"})
+
+    assert response.status_code == 500
+    assert response.text == "Internal Server Error"
+    assert response.headers["content-type"].startswith("text/plain")
+    request_id = response.headers["X-Request-ID"]
+    assert UUID(request_id).version == 4
+    assert response.headers["access-control-allow-origin"] in ("*", "https://example.org")
+    assert "X-Request-ID" in response.headers["access-control-expose-headers"]
+    assert f"request_id={request_id} GET /api/ai/capabilities 500 error=RuntimeError" in caplog.messages
+    assert "private error details" not in caplog.text
+
+
+def test_cors_preflight_keeps_request_id():
+    response = client.options(
+        "/api/ai/explain",
+        headers={"Origin": "https://example.org", "Access-Control-Request-Method": "POST"},
+    )
+    assert response.status_code == 200
+    assert UUID(response.headers["X-Request-ID"]).version == 4
+
+
+def test_concurrent_requests_have_distinct_ids(monkeypatch):
+    # Hold both requests inside the endpoint until their IDs have been assigned.
+    barrier = Barrier(2, timeout=5)
+
+    def analyze(**kwargs):
+        barrier.wait()
+        return "ok", [], {}
+
+    monkeypatch.setattr("app.analyze_snippet", analyze)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        requests = [pool.submit(client.post, "/api/ai/explain", json={"code": "pass"}) for _ in range(2)]
+        responses = [request.result() for request in requests]
+
+    assert all(response.status_code == 200 for response in responses)
+    assert len({response.headers["X-Request-ID"] for response in responses}) == 2
 def test_explain_returns_complete_provider_revision():
     report = "Summary of the change.\n\n```python\ndef f():\n    return 2\n```"
     with patch("app._call_llm_provider", return_value=(report, None)):
@@ -248,6 +331,238 @@ def test_explain_generate_tests_and_debug_go():
     assert dbg_res.json()["count"] >= 3
 
 
+def test_explain_typescript_constructs_and_generics():
+    code = '''
+import type { User } from "./models";
+
+export interface Repository<T extends { id: string }> {
+  findById(id: string): Promise<T | null>;
+}
+
+export type Result<T, E = Error> = { ok: true; value: T } | { ok: false; error: E };
+
+export enum Role {
+  Admin = "ADMIN",
+  User = "USER",
+}
+
+export class UserService<T extends User> {
+  async findById(id: string): Promise<T | null> {
+    return null;
+  }
+}
+
+export const formatUser = <T extends User>(user: T): string => {
+  return user.id;
+};
+
+export function createTask<T>(title: string, meta?: T): { title: string; meta?: T } {
+  return { title, meta };
+}
+'''
+    response = client.post(
+        "/api/ai/explain",
+        json={"code": code, "query": "explain", "language": "typescript"},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    analysis = data["analysis"]
+    assert "Local TypeScript AST Analyzer" in analysis
+    assert "Interfaces: 1" in analysis
+    assert "Type aliases: 1" in analysis
+    assert "Enums: 1" in analysis
+    assert "Classes: 1" in analysis
+    assert "Functions: 2" in analysis
+    assert "interface Repository<T extends { id: string }>" in analysis
+    assert "type Result<T, E = Error>" in analysis
+    assert "class UserService<T extends User>" in analysis
+    assert "formatUser<T extends User>(user)" in analysis
+    assert "createTask<T>(title, meta)" in analysis
+    assert "Asynchronous code (`async`/`await`) detected." in analysis
+
+
+def test_generate_tests_for_typescript_ignores_type_only_declarations():
+    code = '''
+export interface Config {
+  retries: number;
+}
+
+export type Handler<T> = (input: T) => Promise<void>;
+
+export const fetchItem = async <T>(id: string): Promise<T | null> => {
+  return null;
+};
+
+export class Queue<T> {
+  push(item: T): void {}
+}
+'''
+    response = client.post(
+        "/api/ai/generate-tests",
+        json={"code": code, "language": "typescript", "framework": "jest"},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    joined = "\n".join(data["tests"])
+    assert "describe('fetchItem'" in joined
+    assert "async () =>" in joined
+    assert "describe('Queue'" in joined
+    assert "describe('Config'" not in joined
+    assert "describe('Handler'" not in joined
+
+
+def test_debug_typescript_ignores_comments_and_strings_and_flags_real_issues():
+    code = '''
+// if (x == 1) { eval("noop"); console.log("comment"); }
+const hint = "x == 1 and eval('bad') and console.log('str')";
+
+export function check(value: any): boolean {
+  try {
+    if (value == null) {
+      console.log("missing");
+      return false;
+    }
+  } catch (err) {}
+  return true;
+}
+'''
+    response = client.post(
+        "/api/ai/debug",
+        json={"code": code, "query": "debug", "language": "typescript"},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    messages = " ".join(data["issues"])
+    assert "Explicit `any` type" in messages
+    assert "Loose equality `==`" in messages
+    assert "Found `console.log()` statement." in messages
+    assert "Empty `catch` block" in messages
+    assert "eval()" not in messages
+
+
+def test_typescript_reports_parser_errors_for_invalid_programs():
+    invalid_code = '''
+export interface User {
+  name: ;
+}
+
+export function broken<T extends >(x: T): T {
+  return x
+'''
+    explain_resp = client.post(
+        "/api/ai/explain",
+        json={"code": invalid_code, "query": "explain", "language": "typescript"},
+    )
+    assert explain_resp.status_code == 200
+    assert "Syntax Error Detected" in explain_resp.json()["analysis"]
+
+    debug_resp = client.post(
+        "/api/ai/debug",
+        json={"code": invalid_code, "query": "debug", "language": "typescript"},
+    )
+    assert debug_resp.status_code == 200
+    debug_data = debug_resp.json()
+    assert debug_data["count"] >= 1
+    assert any(item["severity"] == "error" and item["line"] is not None for item in debug_data["details"])
+
+    tests_resp = client.post(
+        "/api/ai/generate-tests",
+        json={"code": invalid_code, "language": "typescript", "framework": "jest"},
+    )
+    assert tests_resp.status_code == 200
+    assert "Cannot parse TypeScript code due to syntax error" in tests_resp.json()["tests"][0]
+def test_explain_rejects_unsupported_language():
+    response = client.post(
+        "/api/ai/explain",
+        json={"code": "def x(): pass", "language": "ruby"},
+    )
+    assert response.status_code == 422
+    data = response.json()
+    assert "Unsupported language" in str(data["detail"])
+    assert "ruby" in str(data["detail"]).lower()
+
+
+def test_debug_rejects_unsupported_language():
+    response = client.post(
+        "/api/ai/debug",
+        json={"code": "def x(): pass", "query": "debug", "language": "go"},
+    )
+    assert response.status_code == 422
+    data = response.json()
+    assert "Unsupported language" in str(data["detail"])
+
+
+def test_generate_tests_rejects_unsupported_language():
+    response = client.post(
+        "/api/ai/generate-tests",
+        json={"code": "def x(): pass", "language": "rust", "framework": "pytest"},
+    )
+    assert response.status_code == 422
+    data = response.json()
+    assert "Unsupported language" in str(data["detail"])
+
+
+def test_generate_tests_rejects_unsupported_framework_for_python():
+    response = client.post(
+        "/api/ai/generate-tests",
+        json={"code": "def x(): pass", "language": "python", "framework": "jest"},
+    )
+    assert response.status_code == 422
+    data = response.json()
+    assert "Unsupported framework" in str(data["detail"])
+    assert "pytest" in str(data["detail"])
+
+
+def test_generate_tests_rejects_unsupported_framework_for_javascript():
+    response = client.post(
+        "/api/ai/generate-tests",
+        json={"code": "function x() {}", "language": "javascript", "framework": "pytest"},
+    )
+    assert response.status_code == 422
+    data = response.json()
+    assert "Unsupported framework" in str(data["detail"])
+    assert "jest" in str(data["detail"])
+
+
+def test_generate_tests_accepts_valid_combinations():
+    # Python + pytest
+    response = client.post(
+        "/api/ai/generate-tests",
+        json={"code": "def x(): pass", "language": "python", "framework": "pytest"},
+    )
+    assert response.status_code == 200
+
+    # JavaScript + jest
+    response = client.post(
+        "/api/ai/generate-tests",
+        json={"code": "function x() {}", "language": "javascript", "framework": "jest"},
+    )
+    assert response.status_code == 200
+
+    # TypeScript + jest
+    response = client.post(
+        "/api/ai/generate-tests",
+        json={"code": "function x() {}", "language": "typescript", "framework": "jest"},
+    )
+    assert response.status_code == 200
+
+
+def test_explain_accepts_all_supported_languages():
+    for lang in ["python", "javascript", "typescript"]:
+        response = client.post(
+            "/api/ai/explain",
+            json={"code": "x = 1", "language": lang},
+        )
+        assert response.status_code == 200, f"Failed for language: {lang}"
+
+
+def test_debug_accepts_all_supported_languages():
+    for lang in ["python", "javascript", "typescript"]:
+        response = client.post(
+            "/api/ai/debug",
+            json={"code": "x = 1", "query": "debug", "language": lang},
+        )
+        assert response.status_code == 200, f"Failed for language: {lang}"
 def test_explain_provider_http_error_fallback_omits_sensitive_url(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-secret-test-key")
     monkeypatch.setenv("OPENAI_BASE_URL", "https://private.example.com/v1?token=leak")

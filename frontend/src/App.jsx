@@ -13,6 +13,45 @@ import {
   buildReportFilename,
   downloadMarkdownFile,
 } from './reportExport';
+import React, { useCallback, useRef, useState } from 'react';
+import './App.css';
+import { ToastContainer } from './components/Toast';
+import React, { useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import './App.css';
+import PullToRefresh from './components/PullToRefresh';
+import MobileNavigation from './MobileNavigation';
+import './SkipLink.css';
+import { createResponseCache, responseCacheKey } from './responseCache';
+import {
+  createResultSnapshot,
+  formatChangedFields,
+  getChangedRequestFields,
+} from './resultState';
+import React, { useCallback, useEffect, useState } from 'react';
+import './App.css';
+import BrandMark from './BrandMark';
+
+const SAMPLE_SNIPPETS = {
+  python: `def fetch_user_scores(users=[]):
+    """Calculate average score for each user."""
+    results = {}
+    for user in users:
+        try:
+            score = eval(user["score_expr"])
+            if score == None:
+                continue
+            print("Processing", user["name"])
+            results[user["name"]] = score
+        except:
+            pass
+    return results`,
+
+};
+import HeroBackdrop from './HeroBackdrop';
+import './interactions.css';
+import './scrollbars.css';
 import FeaturesSection from './FeaturesSection';
 import HowItWorks from './HowItWorks';
 import TryItNow from './TryItNow';
@@ -46,20 +85,23 @@ const OPERATIONS = [
   {
     id: 'explain',
     label: 'Explain Code',
-    description: 'Break down structure, logic, and quality suggestions',
+    description: 'Walk through how it works and get cleanup ideas',
     endpoint: '/api/ai/explain',
+    description: 'Break down structure, logic, and quality suggestions',
   },
   {
     id: 'generate-tests',
     label: 'Generate Tests',
-    description: 'Create unit test stubs and edge-case templates',
+    description: 'Draft unit tests and edge cases for your functions',
     endpoint: '/api/ai/generate-tests',
+    description: 'Create unit test stubs and edge-case templates',
   },
   {
     id: 'debug',
     label: 'Find Bugs',
-    description: 'Detect syntax errors, pitfalls, and anti-patterns',
+    description: 'Spot syntax errors, common mistakes, and risky patterns',
     endpoint: '/api/ai/debug',
+    description: 'Detect syntax errors, pitfalls, and anti-patterns',
   },
 ];
 
@@ -101,6 +143,7 @@ function formatFallbackDetail(detail) {
 }
 
 function App() {
+  const [responseCache] = useState(() => createResponseCache());
   const [code, setCode] = useState(CODE_EXAMPLES[0].code);
   const [language, setLanguage] = useState('python');
   const [exampleId, setExampleId] = useState('');
@@ -108,6 +151,27 @@ function App() {
   const [framework, setFramework] = useState('pytest');
   const [operation, setOperation] = useState('explain');
   const [context, setContext] = useState('');
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const copyTimeoutRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimeoutRef.current) {
+        clearTimeout(copyTimeoutRef.current);
+      }
+    };
+  }, []);
+
+  const resetCopied = () => {
+    if (copyTimeoutRef.current) {
+      clearTimeout(copyTimeoutRef.current);
+      copyTimeoutRef.current = null;
+    }
+    setCopied(false);
+  };
   const [localOnly, setLocalOnly] = useState(false);
   const [response, setResponse] = useState(null);
   const [analyzedCode, setAnalyzedCode] = useState('');
@@ -116,7 +180,78 @@ function App() {
   const [selectedFindingIndex, setSelectedFindingIndex] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [toasts, setToasts] = useState([]);
+  const nextToastId = useRef(1);
+
+  const dismissToast = useCallback((id) => {
+    setToasts((prev) => prev.filter((toast) => toast.id !== id));
+  }, []);
+
+  const showToast = useCallback((message, type = 'info', duration = 2500) => {
+    const id = nextToastId.current++;
+    setToasts((prev) => [...prev.slice(-3), { id, message, type, duration }]);
+  }, []);
+  const [copiedBlockIndex, setCopiedBlockIndex] = useState(null);
+  const copyBlockTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyBlockTimerRef.current) {
+        clearTimeout(copyBlockTimerRef.current);
+      }
+    };
+  }, []);
+  const sampleRequest = useRef(0);
+  const [useBackgroundJob, setUseBackgroundJob] = useState(false);
+  const [activeJob, setActiveJob] = useState(null);
+  const pollTimerRef = useRef(null);
+
+  const stopPolling = () => {
+    if (pollTimerRef.current) {
+      clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => () => stopPolling(), []);
+  const [authRequired, setAuthRequired] = useState(false);
+  const [apiKey, setApiKey] = useState(() => {
+    try {
+      return window.sessionStorage.getItem('devfabric_api_key') || '';
+    } catch {
+      return '';
+    }
+  });
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/health')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && data && typeof data.auth_required === 'boolean') {
+          setAuthRequired(data.auth_required);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleApiKeyChange = (value) => {
+    setApiKey(value);
+    try {
+      if (value) {
+        window.sessionStorage.setItem('devfabric_api_key', value);
+      } else {
+        window.sessionStorage.removeItem('devfabric_api_key');
+      }
+    } catch {
+      // Ignore storage errors in restricted browser contexts.
+    }
+  };
   const [history, setHistory] = useState(readHistory);
   const [storageWarning, setStorageWarning] = useState('');
 
@@ -150,6 +285,18 @@ function App() {
   const findingButtonRefs = useRef([]);
 
   const selectedOp = OPERATIONS.find((op) => op.id === operation) || OPERATIONS[0];
+  const changedFields = getChangedRequestFields(result, {
+    operation,
+    language,
+    code,
+    context,
+  });
+  const isResultOutdated = changedFields.length > 0;
+
+  const handleOperationChange = (nextOperation) => {
+    setOperation(nextOperation);
+    setError('');
+  };
 
   const submittedLines = useMemo(
     () => splitSourceLines(submittedCode),
@@ -205,9 +352,104 @@ function App() {
   }, []);
 
   const handleLanguageChange = (e) => {
+    sampleRequest.current += 1;
     const nextLang = e.target.value;
     cancelInFlightRequest();
     setLanguage(nextLang);
+    setError('');
+    setCopiedBlockIndex(null);
+  };
+
+  const handleLoadSample = async () => {
+    const request = ++sampleRequest.current;
+  const handleCodeChange = (e) => {
+    setCode(e.target.value);
+    if (error) {
+      setError('');
+    }
+  };
+
+  const handleContextChange = (e) => {
+    setContext(e.target.value);
+  };
+
+  const handleLoadSample = () => {
+    setCode(SAMPLE_SNIPPETS[language] || SAMPLE_SNIPPETS.python);
+    setError('');
+    const langLabel = language.charAt(0).toUpperCase() + language.slice(1);
+    showToast(`${langLabel} sample snippet loaded.`, 'info');
+    if (language === 'python') {
+      setCode(SAMPLE_SNIPPETS.python);
+      return;
+    }
+    try {
+      // Webpack prefetches this optional chunk after the main bundle loads.
+      const { OPTIONAL_SAMPLES } = await import(/* webpackPrefetch: true */ './optionalSamples');
+      if (request === sampleRequest.current) setCode(OPTIONAL_SAMPLES[language] || SAMPLE_SNIPPETS.python);
+    } catch {
+      if (request === sampleRequest.current) setError('Could not load the sample. Please try again.');
+    }
+  };
+
+  const parseErrorMessage = (data, status) => {
+    if (typeof data.detail === 'string') return data.detail;
+    if (Array.isArray(data.detail)) return data.detail.map((d) => d.msg).join('; ');
+    return `Request failed with status ${status}`;
+  };
+
+  const pollJobStatus = async (jobId, opId) => {
+    try {
+      const res = await fetch(`/api/jobs/${jobId}`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(parseErrorMessage(data, res.status));
+      }
+
+      setActiveJob(data);
+
+      if (data.status === 'completed') {
+        setResultType(opId);
+        setResponse(data.result || {});
+        setLoading(false);
+        stopPolling();
+        return;
+      }
+
+      if (data.status === 'failed') {
+        setError(data.error?.message || data.message || 'Background job failed.');
+        setLoading(false);
+        stopPolling();
+        return;
+      }
+
+      pollTimerRef.current = setTimeout(() => pollJobStatus(jobId, opId), 400);
+    } catch (err) {
+      setError(
+        err.message ||
+          'Unable to retrieve background job status from the DevFabric API.'
+      );
+      setLoading(false);
+      stopPolling();
+    }
+  };
+
+  const handleCancelJob = async () => {
+    if (!activeJob?.job_id) return;
+    stopPolling();
+    try {
+      await fetch(`/api/jobs/${activeJob.job_id}`, { method: 'DELETE' });
+    } catch {
+      // Ignore network errors when cancelling
+    }
+    setActiveJob(null);
+    setLoading(false);
+  const handleClearResult = () => {
+    setResult(null);
+    resetCopied();
+  };
+
+  const handleAnalyze = async ({ preserveResponse = false } = {}) => {
+  const handleAnalyze = async () => {
     setExampleId('');
     const availableFrameworks = TEST_FRAMEWORKS[nextLang] || TEST_FRAMEWORKS.python;
     if (!availableFrameworks.some((fw) => fw.value === framework)) {
@@ -241,12 +483,57 @@ function App() {
   };
 
   const runAnalysis = useCallback(async ({ code, language, operation, context, framework }, controller = new AbortController()) => {
+  const handleClear = () => {
+    pendingLive.current?.cancel();
+    pendingLive.current = null;
+    activeRequest.current?.abort();
+    activeRequest.current = null;
+    setLoading(false);
+    setStreamActive(false);
+    setCode('');
+    setContext('');
+    setResponse(null);
+    setResultType(null);
+    setError('');
+    setCopied(false);
+  };
+
+  const runAnalysis = useCallback(async ({ code, language, operation, context, framework }, controller = new AbortController()) => {
+  const handleAnalyze = useCallback(async () => {
     if (!code.trim()) {
+      const msg = 'Please paste or load a code snippet before running DevFabric.';
+      setError(msg);
+      showToast(msg, 'error');
+      setError('Paste some code or load a sample first.');
       cancelInFlightRequest();
       setError('Please paste or load a code snippet before running DevFabric.');
       return;
     }
 
+    if (preserveResponse) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+      setResponse(null);
+    }
+    setError('');
+    stopPolling();
+    setLoading(true);
+    setError('');
+    setResponse(null);
+    setActiveJob(null);
+    const requestSnapshot = {
+      operation: selectedOp.id,
+      operationLabel: selectedOp.label,
+      language,
+      code,
+      context,
+    };
+
+    setLoading(true);
+    setError('');
+    setResult(null);
+    resetCopied();
     activeRequest.current?.abort();
     activeRequest.current = controller;
     const opConfig = OPERATIONS.find((op) => op.id === operation) || OPERATIONS[0];
@@ -258,14 +545,31 @@ function App() {
     sourceLineRefs.current = {};
     findingButtonRefs.current = [];
     setCopied(false);
+    setCopiedBlockIndex(null);
+    if (copyBlockTimerRef.current) {
+      clearTimeout(copyBlockTimerRef.current);
+      copyBlockTimerRef.current = null;
+    }
     setDownloaded(false);
 
     const payload =
-      operation === 'generate-tests'
+      requestSnapshot.operation === 'generate-tests'
         ? {
+            code: requestSnapshot.code,
+            language: requestSnapshot.language,
+            framework: requestSnapshot.language === 'python' ? 'pytest' : 'jest',
+          }
+        : {
+            code: requestSnapshot.code,
+            query: requestSnapshot.operation,
+            context: requestSnapshot.context,
+            language: requestSnapshot.language,
             code,
             language,
             framework,
+            framework: language === 'python' ? 'pytest' : 'jest',
+            local_only: localOnly,
+            framework: targetFramework,
           }
         : {
             code,
@@ -275,16 +579,55 @@ function App() {
             local_only: localOnly,
           };
 
+    const cacheKey = responseCacheKey(selectedOp.endpoint, payload);
     try {
+      const cached = responseCache.get(cacheKey);
+      if (cached !== undefined) {
+        setResultType(operation);
+        setResponse(cached);
+        return;
+      const res = await fetch(`/api/ai/${operation}`, {
+      if (useBackgroundJob) {
+        const res = await fetch('/api/jobs/analyze', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            operation,
+            ...payload,
+          }),
+        });
+        const job = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(parseErrorMessage(job, res.status));
+        }
+        setActiveJob(job);
+        if (job.status === 'completed') {
+          setResultType(operation);
+          setResponse(job.result || {});
+          setLoading(false);
+          return;
+        }
+        if (job.status === 'failed') {
+          throw new Error(job.error?.message || job.message || 'Background job failed.');
+        }
+        pollTimerRef.current = setTimeout(() => pollJobStatus(job.job_id, operation), 300);
+        return;
+      const headers = { 'Content-Type': 'application/json' };
+      if (apiKey.trim()) {
+        headers.Authorization = `Bearer ${apiKey.trim()}`;
+      }
+
+      const res = await fetch(selectedOp.endpoint, {
       const useStream = streaming && operation === 'explain';
       setStreamActive(useStream);
       const res = await fetch(useStream ? '/api/ai/explain/stream' : opConfig.endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify(payload),
         signal: controller.signal,
       });
 
+      const data = await res.json().catch(() => null);
       if (controller.signal.aborted || activeRequest.current !== controller) {
         return;
       }
@@ -317,18 +660,33 @@ function App() {
       }
 
       if (!res.ok) {
+        throw new Error(parseErrorMessage(data, res.status));
+        if (res.status === 401) {
+          setAuthRequired(true);
+        }
         const detail =
-          typeof data.detail === 'string'
+          typeof data?.detail === 'string'
             ? data.detail
-            : Array.isArray(data.detail)
+            : Array.isArray(data?.detail)
               ? data.detail.map((d) => d.msg).join('; ')
-              : `Request failed with status ${res.status}`;
+              : `Something went wrong (status ${res.status}).`;
         throw new Error(detail);
       }
 
+      if (!data || typeof data !== 'object') {
+        throw new Error('The API returned an invalid response.');
+      }
+      responseCache.set(cacheKey, data);
+      setResult(
+        createResultSnapshot({
+          ...requestSnapshot,
+          data,
+        })
+      );
       setResultType(operation);
       setAnalyzedCode(code);
       setResponse(data);
+      setLoading(false);
       const timestamp = new Date().toISOString();
       const entry = {
         id: `${timestamp}-${Math.random().toString(36).slice(2)}`,
@@ -342,6 +700,11 @@ function App() {
         setResponse(data);
       }
     } catch (err) {
+      const msg =
+        err.message ||
+        'Unable to reach the DevFabric API. Make sure the backend server is running.';
+      setError(msg);
+      showToast(msg, 'error');
       if (
         err?.name === 'AbortError' ||
         controller.signal.aborted ||
@@ -352,8 +715,14 @@ function App() {
       if (streaming && operation === 'explain') setResponse(null);
       setError(
         err.message ||
-          'Unable to reach the DevFabric API. Make sure the backend server is running.'
+          "Couldn't reach the DevFabric server. Check that the backend is running."
       );
+    } finally {
+      if (preserveResponse) {
+        setRefreshing(false);
+      } else {
+        setLoading(false);
+      setLoading(false);
     } finally {
       if (activeRequest.current === controller) {
         activeRequest.current = null;
@@ -419,14 +788,14 @@ function App() {
   }, [handleAnalyze, loading]);
 
   const getCopyText = () => {
-    if (!response) return '';
-    if (resultType === 'explain') {
-      return response.analysis || '';
+    if (!result?.data) return '';
+    if (result.operation === 'explain') {
+      return result.data.analysis || '';
     }
-    if (resultType === 'generate-tests') {
-      return (response.tests || []).join('\n\n');
+    if (result.operation === 'generate-tests') {
+      return (result.data.tests || []).join('\n\n');
     }
-    return (response.issues || []).join('\n');
+    return (result.data.issues || []).join('\n');
   };
 
   const getTestFilename = (lang) => {
@@ -455,13 +824,36 @@ function App() {
     if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
+      resetCopied();
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
+      showToast('Output copied to clipboard.', 'success');
+      copyTimeoutRef.current = setTimeout(() => {
+        setCopied(false);
+        copyTimeoutRef.current = null;
+      }, 2000);
     } catch {
-      setError('Could not copy output to clipboard in this browser context.');
+      setError("Couldn't copy to your clipboard. Try selecting the text manually.");
     }
   };
 
+  const handleCopyBlock = async (testCode, index) => {
+    if (!testCode) return;
+    try {
+      await navigator.clipboard.writeText(testCode);
+      if (copyBlockTimerRef.current) {
+        clearTimeout(copyBlockTimerRef.current);
+      }
+      setCopiedBlockIndex(index);
+      copyBlockTimerRef.current = setTimeout(() => {
+        setCopiedBlockIndex(null);
+        copyBlockTimerRef.current = null;
+      }, 2000);
+    } catch {
+      const msg = 'Could not copy output to clipboard in this browser context.';
+      setError(msg);
+      showToast(msg, 'error');
+    }
   const handleDownloadMarkdown = () => {
     if (!response) return;
     const activeOpId = resultType || operation;
@@ -485,6 +877,13 @@ function App() {
     setTimeout(() => setDownloaded(false), 2000);
   };
 
+  const providerLabel =
+    result?.data?.metadata?.provider === 'openai-compatible'
+      ? `LLM: ${result.data.metadata.model || 'OpenAI-compatible'}`
+    response?.metadata?.provider === 'openai-compatible'
+      ? `Model: ${response.metadata.model || 'OpenAI-compatible'}`
+      : 'Local analyzer';
+      ? `LLM: ${response.metadata.model || 'OpenAI-compatible'}`
   const isOpenAIProvider = response?.metadata?.provider === 'openai-compatible';
   const fallbackDetail = !isOpenAIProvider
     ? formatFallbackDetail(response?.metadata?.provider_error)
@@ -500,7 +899,25 @@ function App() {
 
   return (
     <div className="app">
+      <MobileNavigation />
+      <header className="hero" id="top" tabIndex={-1}>
+      <a
+        className="skip-link"
+        href="#main-content"
+        onClick={() => document.getElementById('main-content')?.focus()}
+      >
+        Skip to main content
+      </a>
       <header className="hero" id="top">
+        <h1 className="brand-lockup"><BrandMark /> <span>DevFabric</span></h1>
+        <HeroBackdrop />
+        <div className="hero-content">
+          <h1>DevFabric</h1>
+          <p className="subtitle">
+            Open-source AI-powered Developer Experience Platform for code understanding,
+            debugging, automated test generation, and code quality checks.
+          </p>
+        </div>
         <picture className="hero-mark">
           <source
             type="image/webp"
@@ -519,13 +936,13 @@ function App() {
         </picture>
         <h1>DevFabric</h1>
         <p className="subtitle">
-          Open-source AI-powered Developer Experience Platform for code understanding,
-          debugging, automated test generation, and code quality checks.
+          Paste a snippet to see how it works, catch bugs early, or draft unit tests.
         </p>
         <QuickStart />
         <KeyboardShortcuts />
       </header>
 
+      <main className="container" id="main-content" tabIndex={-1}>
       <div className="workspace-layout">
       <AnalysisHistory
         entries={history}
@@ -535,6 +952,8 @@ function App() {
         storageWarning={storageWarning}
       />
       <main className="container">
+        <section className="card" id="operations" tabIndex={-1}>
+        <section className="card" id="operations" aria-labelledby="operations-heading">
         <FeaturesSection
           onSelect={(id) => {
             setOperation(id);
@@ -547,14 +966,32 @@ function App() {
         <HowItWorks />
         <section className="card shadow-md" id="operations" tabIndex={-1} aria-label="Choose operation">
           <div className="card-header">
-            <h2>1. Choose Operation</h2>
+            <h2>1. What do you want to do?</h2>
+            <h2 id="operations-heading">1. Choose Operation</h2>
           </div>
           <div className="op-grid" role="radiogroup" aria-label="Analysis operation">
             {OPERATIONS.map((op) => (
+              <label key={op.id} className={`op-card ${operation === op.id ? 'active' : ''}`}>
+                <input
+                  className="op-radio"
+                  type="radio"
+                  name="operation"
+                  value={op.id}
+                  checked={operation === op.id}
+                  onChange={() => setOperation(op.id)}
+                  aria-labelledby={`operation-${op.id}-title`}
+                  aria-describedby={`operation-${op.id}-description`}
+                />
+                <span className="op-title" id={`operation-${op.id}-title`}>{op.label}</span>
+                <span className="op-desc" id={`operation-${op.id}-description`}>{op.description}</span>
+              </label>
               <button
                 key={op.id}
                 id={`operation-${op.id}`}
                 type="button"
+                className={`op-card ${operation === op.id ? 'active' : ''}`}
+                onClick={() => handleOperationChange(op.id)}
+                className={`op-card transition-interactive hover-lift ${operation === op.id ? 'active' : ''}`}
                 className={`op-card shadow-sm shadow-interactive ${operation === op.id ? 'active' : ''}`}
                 onClick={() => setOperation(op.id)}
                 aria-pressed={operation === op.id}
@@ -566,11 +1003,15 @@ function App() {
           </div>
         </section>
 
+        <section className="card" id="source-code" tabIndex={-1}>
+        <section className="card" aria-labelledby="source-heading">
         <section className="card shadow-md">
           <div className="card-header">
-            <h2>2. Source Code</h2>
+            <h2>2. Add your code</h2>
+            <h2 id="source-heading">2. Source Code</h2>
             <div className="controls">
               <select
+                className="transition-interactive"
                 aria-label="Programming language"
                 value={language}
                 onChange={handleLanguageChange}
@@ -582,6 +1023,7 @@ function App() {
                 <option value="cpp">C++</option>
                 <option value="go">Go</option>
               </select>
+              <button type="button" className="btn-secondary transition-interactive hover-press" onClick={handleLoadSample}>
               <select
                 aria-label="Code examples"
                 value={exampleId}
@@ -612,14 +1054,21 @@ function App() {
                 </select>
               )}
               <button type="button" className="btn-secondary" onClick={handleLoadSample}>
-                Load Sample
+                Load sample
+              </button>
+              <button type="button" className="btn-secondary" onClick={handleClear}>
+                Clear
               </button>
             </div>
           </div>
 
           <textarea
+            className="transition-interactive"
             aria-label="Code to analyze"
             value={code}
+            onChange={(e) => setCode(e.target.value)}
+            placeholder="Paste your code here..."
+            onChange={handleCodeChange}
             onChange={(e) => { setCode(e.target.value); setExampleId(''); }}
             placeholder="Paste your source code here..."
             rows={12}
@@ -640,18 +1089,67 @@ function App() {
 
           {operation !== 'generate-tests' && (
             <div className="context-row">
-              <label htmlFor="context-input">Optional context</label>
+              <label htmlFor="context-input">Extra context (optional)</label>
               <input
+                className="transition-interactive"
                 id="context-input"
                 type="text"
                 value={context}
                 onChange={(e) => setContext(e.target.value)}
+                placeholder="e.g., FastAPI endpoint, looking for edge cases, or performance review..."
+                onChange={handleContextChange}
                 placeholder="e.g., FastAPI route handler, homework helper, performance review..."
               />
             </div>
           )}
 
+          <div className="context-row">
+            <label htmlFor="local-only-input" className="checkbox-label">
+              <input
+                id="local-only-input"
+                type="checkbox"
+                checked={localOnly}
+                onChange={(e) => setLocalOnly(e.target.checked)}
+              />
+              <span>Force local analysis (skip LLM provider)</span>
+            </label>
+          </div>
+          {authRequired && (
+            <div className="context-row">
+              <label htmlFor="api-key-input">API key (required for this deployment)</label>
+              <input
+                id="api-key-input"
+                type="password"
+                autoComplete="off"
+                value={apiKey}
+                onChange={(e) => handleApiKeyChange(e.target.value)}
+                placeholder="Enter Bearer / X-API-Key token..."
+              />
+            </div>
+          )}
+
           <div className="action-row">
+            <label className="job-toggle">
+              <input
+                type="checkbox"
+                checked={useBackgroundJob}
+                onChange={(e) => setUseBackgroundJob(e.target.checked)}
+                disabled={loading}
+              />
+              <span>Run as tracked background job</span>
+            </label>
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={() => handleAnalyze()}
+              disabled={loading || refreshing}
+              className="btn-primary transition-interactive hover-press"
+              onClick={handleAnalyze}
+              disabled={loading}
+            >
+              {loading ? 'Working on it...' : selectedOp.label}
+              {loading ? 'Analyzing...' : refreshing ? 'Refreshing...' : `Run ${selectedOp.label}`}
+            </button>
             <ShortcutTooltip id="analyze-shortcut-tip" text={`Run with ${ANALYZE_SHORTCUT}`}>
               <button
                 type="button"
@@ -668,12 +1166,158 @@ function App() {
           </div>
         </section>
 
+        {activeJob && (
+          <section className="card job-status-card" aria-live="polite">
+            <div className="card-header">
+              <div className="response-title">
+                <h2>Background Job</h2>
+                <span className={`job-badge status-${activeJob.status}`}>
+                  {activeJob.status.toUpperCase()}
+                </span>
+              </div>
+              {!['completed', 'failed'].includes(activeJob.status) && (
+                <button type="button" className="btn-secondary" onClick={handleCancelJob}>
+                  Cancel Job
+                </button>
+              )}
+            </div>
+            <p className="job-message">
+              {activeJob.message} ({activeJob.progress}%)
+            </p>
+            <div className="progress-track" role="progressbar" aria-valuenow={activeJob.progress} aria-valuemin={0} aria-valuemax={100}>
+              <div className="progress-fill" style={{ width: `${activeJob.progress}%` }} />
+            </div>
+            <p className="job-meta">
+              Job ID: <code>{activeJob.job_id}</code> · Stage: <code>{activeJob.stage}</code>
+            </p>
+          </section>
+        )}
+
         {error && (
           <div className="alert-error" role="alert">
             <strong>Error:</strong> {error}
           </div>
         )}
 
+        <span className="sr-only" role="status">
+          {copied ? 'Output copied to clipboard.' : loading ? 'Analyzing.' : response ? 'Analysis complete.' : ''}
+        </span>
+
+        {response && (
+          <section className="card response" aria-live="polite">
+            <PullToRefresh
+              onRefresh={() => handleAnalyze({ preserveResponse: true })}
+              refreshing={refreshing}
+              disabled={loading}
+            >
+              <div className="card-header">
+                <div className="response-title">
+                  <h2>Result</h2>
+                  <span className="provider-badge">{providerLabel}</span>
+                </div>
+                <button type="button" className="btn-secondary" onClick={handleCopy}>
+                  {copied ? 'Copied!' : 'Copy Output'}
+                </button>
+              </div>
+
+              {resultType === 'explain' && (
+                <>
+                  <pre className="output-block">{response.analysis}</pre>
+                  {Array.isArray(response.suggestions) && response.suggestions.length > 0 && (
+                    <div className="suggestions">
+                      <h3>Code Quality Suggestions</h3>
+                      <ul>
+                        {response.suggestions.map((suggestion, index) => (
+                          <li key={index}>{suggestion}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {resultType === 'generate-tests' && (
+                <>
+                  <p className="result-meta">
+                    Generated <strong>{response.count}</strong> {response.framework} test block(s)
+                    for {response.language}.
+                  </p>
+                  {(response.tests || []).map((testCode, index) => (
+                    <pre className="output-block" key={index}>
+                      {testCode}
+                    </pre>
+                  ))}
+                </>
+              )}
+
+              {resultType === 'debug' && (
+                <>
+                  {response.count === 0 ? (
+                    <div className="alert-success">
+                      No obvious static bugs or anti-patterns detected.
+                    </div>
+                  ) : (
+                    <div className="issue-list">
+                      {(response.details || []).map((item, index) => (
+                        <div className={`issue-item severity-${item.severity}`} key={index}>
+                          <div className="issue-meta">
+                            <span className="severity-pill">{item.severity.toUpperCase()}</span>
+                            {item.line && <span className="line-pill">Line {item.line}</span>}
+                          </div>
+                          <p className="issue-message">{item.message}</p>
+                          {item.suggestion && (
+                            <p className="issue-suggestion">Fix: {item.suggestion}</p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+            </PullToRefresh>
+          <section className="card response" aria-labelledby="result-heading">
+            <div className="card-header">
+              <div className="response-title">
+                <h2 id="result-heading">Result</h2>
+        {result && (
+          <section
+            className={`card response ${isResultOutdated ? 'is-outdated' : ''}`}
+            aria-live="polite"
+            data-result-operation={result.operation}
+          >
+            <div className="card-header">
+              <div className="response-title">
+                <h2>Result</h2>
+                <span className="origin-badge">
+                  {result.operationLabel} &middot; {result.languageLabel}
+                </span>
+                <span className="provider-badge">{providerLabel}</span>
+                {isResultOutdated && (
+                  <span className="stale-badge">Outdated</span>
+                )}
+              </div>
+              <div className="controls">
+                <button type="button" className="btn-secondary" onClick={handleCopy}>
+                  {copied ? 'Copied!' : 'Copy Output'}
+                </button>
+                <button type="button" className="btn-secondary" onClick={handleClearResult}>
+                  Clear Result
+                </button>
+              </div>
+            </div>
+
+            {isResultOutdated && (
+              <div className="alert-outdated" role="status">
+                Showing previous <strong>{result.operationLabel}</strong> ({result.languageLabel})
+                result. Changed since last run: {formatChangedFields(changedFields)}. Run{' '}
+                <strong>{selectedOp.label}</strong> to update.
+              </div>
+            )}
+
+            {result.operation === 'explain' && (
+              <>
+                <pre className="output-block">{result.data.analysis}</pre>
+                {Array.isArray(result.data.suggestions) && result.data.suggestions.length > 0 && (
         {streamActive && (
           <button type="button" className="btn-secondary" onClick={() => {
             activeRequest.current?.abort();
@@ -743,6 +1387,11 @@ function App() {
                   {downloaded ? 'Downloaded!' : 'Download Markdown'}
                 </button>
               </div>
+              <button type="button" className="btn-secondary" onClick={handleCopy}>
+                {copied ? 'Copied!' : 'Copy'}
+              <button type="button" className="btn-secondary transition-interactive hover-press" onClick={handleCopy}>
+                {copied ? 'Copied!' : 'Copy Output'}
+              </button>
             </div>
 
             {isFallback && (
@@ -759,9 +1408,9 @@ function App() {
                 <ResultsComparison before={analyzedCode} after={response.revised_code} />
                 {Array.isArray(response.suggestions) && response.suggestions.length > 0 && (
                   <div className="suggestions">
-                    <h3>Code Quality Suggestions</h3>
+                    <h3>Ways to improve it</h3>
                     <ul>
-                      {response.suggestions.map((suggestion, index) => (
+                      {result.data.suggestions.map((suggestion, index) => (
                         <li key={index}>{suggestion}</li>
                       ))}
                     </ul>
@@ -770,13 +1419,31 @@ function App() {
               </>
             )}
 
-            {resultType === 'generate-tests' && (
+            {result.operation === 'generate-tests' && (
               <>
                 <p className="result-meta">
-                  Generated <strong>{response.count}</strong> {response.framework} test block(s)
-                  for {response.language}.
+                  Generated <strong>{response.count}</strong> {response.framework}{' '}
+                  {response.count === 1 ? 'test' : 'tests'} for {response.language}.
+                  Generated <strong>{result.data.count}</strong> {result.data.framework} test block(s)
+                  for {result.data.language}.
                 </p>
                 {(response.tests || []).map((testCode, index) => (
+                  <div className="test-block" key={index}>
+                    <button
+                      type="button"
+                      className={`btn-copy-block${copiedBlockIndex === index ? ' copied' : ''}`}
+                      onClick={() => handleCopyBlock(testCode, index)}
+                      aria-label={
+                        copiedBlockIndex === index
+                          ? `Copied test block ${index + 1}`
+                          : `Copy test block ${index + 1}`
+                      }
+                    >
+                      {copiedBlockIndex === index ? 'Copied' : 'Copy'}
+                    </button>
+                    <pre className="output-block">{testCode}</pre>
+                  </div>
+                {(result.data.tests || []).map((testCode, index) => (
                   <pre className="output-block" key={index}>
                     {testCode}
                   </pre>
@@ -784,13 +1451,19 @@ function App() {
               </>
             )}
 
-            {resultType === 'debug' && (
+            {result.operation === 'debug' && (
               <>
-                {response.count === 0 ? (
+                {result.data.count === 0 ? (
                   <div className="alert-success">
-                    No obvious static bugs or anti-patterns detected.
+                    Looks clean — no obvious bugs or issues found.
                   </div>
                 ) : (
+                  <div className="issue-list">
+                    {(result.data.details || []).map((item, index) => (
+                      <div className={`issue-item severity-${item.severity}`} key={index}>
+                        <div className="issue-meta">
+                          <span className="severity-pill">{item.severity.toUpperCase()}</span>
+                          {item.line && <span className="line-pill">Line {item.line}</span>}
                   <div className="debug-layout">
                     <div className="issue-list" role="group" aria-label="Debug findings">
                       {debugDetails.map((item, index) => {
@@ -916,10 +1589,12 @@ function App() {
       </main>
       </div>
 
-      <footer className="footer">
+      <footer className="footer" id="footer" tabIndex={-1}>
         <div className="footer-inner">
           <div className="footer-brand">
-            <a className="footer-logo" href="#top">
+            <a className="footer-logo brand-lockup" href="#top">
+              <BrandMark /> <span>DevFabric</span>
+            <a className="footer-logo transition-interactive interactive-link" href="#top">
               DevFabric
             </a>
             <p>
@@ -934,8 +1609,9 @@ function App() {
                 {OPERATIONS.map((op) => (
                   <li key={op.id}>
                     <a
+                      className="transition-interactive interactive-link"
                       href="#operations"
-                      onClick={() => setOperation(op.id)}
+                      onClick={() => handleOperationChange(op.id)}
                     >
                       {op.label}
                     </a>
@@ -949,24 +1625,29 @@ function App() {
               <ul>
                 <li>
                   <a
+                    className="transition-interactive interactive-link"
                     href="https://github.com/deepikagandla7456/devfabric"
                     target="_blank"
                     rel="noopener noreferrer"
                   >
-                    GitHub repository
+                    GitHub
                   </a>
                 </li>
                 <li>
                   <a
+                    className="transition-interactive interactive-link"
+                    href="https://github.com/deepikagandla7456/devfabric/blob/main/.github/CONTRIBUTING.md"
                     href="https://github.com/deepikagandla7456/devfabric/blob/main/CONTRIBUTING.md"
                     target="_blank"
                     rel="noopener noreferrer"
                   >
+                    Contribute
                     Contributing Guide
                   </a>
                 </li>
                 <li>
                   <a
+                    className="transition-interactive interactive-link"
                     href="https://github.com/deepikagandla7456/devfabric/issues"
                     target="_blank"
                     rel="noopener noreferrer"
@@ -981,6 +1662,20 @@ function App() {
               <h2>Resources</h2>
               <ul>
                 <li>
+                  <a href="/docs" target="_blank" rel="noopener noreferrer">
+                    API docs
+                  </a>
+                </li>
+                <li>
+                  <a href="/api/health" target="_blank" rel="noopener noreferrer">
+                    API status
+                  <a className="transition-interactive interactive-link" href="/docs" target="_blank" rel="noopener noreferrer">
+                    API documentation
+                  </a>
+                </li>
+                <li>
+                  <a className="transition-interactive interactive-link" href="/api/health" target="_blank" rel="noopener noreferrer">
+                    API health
                   <a href="/docs" target="_blank" rel="noopener noreferrer">
                     API Docs
                   </a>
@@ -1008,6 +1703,7 @@ function App() {
           </div>
         </div>
       </footer>
+      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
 }

@@ -10,20 +10,25 @@ from __future__ import annotations
 
 import ast
 import json
+import logging
 import os
 import posixpath
 import re
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from typing import Any, Iterable, Optional
 from http import HTTPStatus
 from enum import Enum
 from typing import Any, Optional
+from uuid import uuid4
 
-import httpx
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from backend.js_parser import (
@@ -34,6 +39,32 @@ from backend.js_parser import (
     mask_comments_and_strings,
     tokenize,
 )
+
+from backend.auth import is_auth_enabled, require_api_key
+
+from backend.rate_limit import enforce_rate_limit
+
+from backend.providers import ProviderError, ProviderResponse, get_model_provider
+
+from backend.ts_analyzer import (
+    debug_typescript,
+    explain_typescript,
+    generate_typescript_tests,
+)
+
+from backend.jobs import (
+    JobCapacityError,
+    JobExpiredError,
+    JobListResponse,
+    JobManager,
+    JobNotFoundError,
+    JobResponse,
+    JobStatus,
+    JobSubmitRequest,
+    create_job_store,
+)
+
+from backend.analyzer import RuleRegistry, default_registry
 
 # Load local .env file if present (does not override existing env vars)
 load_dotenv()
@@ -191,6 +222,47 @@ def _project_language_for_path(path: str) -> Optional[str]:
     _, _, extension = path.rpartition(".")
     return PROJECT_EXTENSION_LANGUAGES.get(extension.lower())
 
+# --- Supported Language/Framework Combinations ---
+SUPPORTED_LANGUAGES = {"python", "javascript", "typescript"}
+
+# Maps language -> set of supported test frameworks
+SUPPORTED_FRAMEWORKS = {
+    "python": {"pytest"},
+    "javascript": {"jest"},
+    "typescript": {"jest"},
+}
+
+def validate_language(language: str) -> str:
+    """Validate that the language is supported."""
+    normalized = language.lower()
+    if normalized not in SUPPORTED_LANGUAGES:
+        raise ValueError(
+            f"Unsupported language: '{language}'. "
+            f"Supported languages: {', '.join(sorted(SUPPORTED_LANGUAGES))}."
+        )
+    return normalized
+
+def validate_framework(language: str, framework: str) -> str:
+    """Validate that the framework is supported for the given language."""
+    normalized_lang = language.lower()
+    normalized_framework = framework.lower()
+    supported = SUPPORTED_FRAMEWORKS.get(normalized_lang, set())
+    if normalized_framework not in supported:
+        raise ValueError(
+            f"Unsupported framework '{framework}' for language '{language}'. "
+            f"Supported frameworks for {language}: {', '.join(sorted(supported)) if supported else 'none'}."
+        )
+    return normalized_framework
+
+job_store = create_job_store()
+job_manager = JobManager(store=job_store)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    yield
+    job_manager.shutdown(wait=False)
+
 
 # --- Pydantic Models ---
 class CodeQuery(BaseModel):
@@ -203,6 +275,8 @@ class CodeQuery(BaseModel):
         "python",
         description="Programming language (python, javascript, typescript, java, cpp, go)",
     )
+    language: str = Field("python", description="Programming language (python, javascript, typescript)")
+    local_only: bool = Field(False, description="Force local analyzer even if LLM provider is configured")
     local_only: bool = Field(
         False,
         description="When true, skip any configured remote LLM provider and use only the local analyzer",
@@ -211,6 +285,11 @@ class CodeQuery(BaseModel):
         default_factory=list,
         description="Optional list of local analysis rule identifiers to skip.",
     )
+
+    @field_validator("language")
+    @classmethod
+    def validate_language_field(cls, value: str) -> str:
+        return validate_language(value)
 
     @field_validator("code")
     @classmethod
@@ -267,6 +346,20 @@ class TestGeneration(BaseModel):
         False,
         description="When true, skip any configured remote LLM provider and use only the local analyzer",
     )
+    framework: str = Field("pytest", description="Testing framework (e.g. pytest, jest)")
+    local_only: bool = Field(False, description="Force local analyzer even if LLM provider is configured")
+    framework: Optional[str] = Field(None, description="Testing framework (e.g. pytest, jest)")
+
+    @field_validator("language")
+    @classmethod
+    def validate_language_field(cls, value: str) -> str:
+        return validate_language(value)
+
+    @field_validator("framework")
+    @classmethod
+    def validate_framework_field(cls, value: str, info) -> str:
+        language = info.data.get("language", "python")
+        return validate_framework(language, value)
 
     @field_validator("code")
     @classmethod
@@ -309,6 +402,7 @@ class TestGenerationResponse(BaseModel):
 class DebugIssue(BaseModel):
     """Structured debugging finding."""
 
+    rule_id: Optional[str] = Field(None, description="Stable identifier of the rule that produced this finding")
     severity: str = Field(..., description="info, warning, or error")
     message: str = Field(..., description="Description of the potential issue")
     line: Optional[int] = Field(None, description="1-indexed line number if available")
@@ -438,7 +532,20 @@ app = FastAPI(
     version=APP_VERSION,
     docs_url="/docs",
     redoc_url="/redoc",
+    lifespan=lifespan,
 )
+
+
+# Keep this inside CORS so browsers can read the ID even on unexpected errors.
+@app.middleware("http")
+async def handle_uncaught_errors(request: Request, call_next):
+    try:
+        return await call_next(request)
+    except Exception as exc:
+        # Exception messages can contain submitted code.
+        request.state.error_type = type(exc).__name__
+        return PlainTextResponse("Internal Server Error", status_code=500)
+
 
 app.add_middleware(
     CORSMiddleware,
@@ -446,7 +553,27 @@ app.add_middleware(
     allow_credentials=CORS_ORIGINS != ["*"],
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Request-ID"],
 )
+
+logger = logging.getLogger("uvicorn.error.devfabric")
+
+
+@app.middleware("http")
+async def add_request_id(request: Request, call_next):
+    request.state.request_id = str(uuid4())
+    response = await call_next(request)
+    response.headers["X-Request-ID"] = request.state.request_id
+    # Only log known route templates, never arbitrary URL text or submitted code.
+    path = getattr(request.scope.get("route"), "path", "<unmatched>")
+    error_type = getattr(request.state, "error_type", None)
+    logger.log(
+        logging.ERROR if error_type else logging.INFO,
+        "request_id=%s %s %s %s%s",
+        request.state.request_id, request.method, path, response.status_code,
+        f" error={error_type}" if error_type else "",
+    )
+    return response
 
 
 # --- API Routes ---
@@ -462,8 +589,19 @@ async def root():
         "name": "DevFabric AI Platform",
         "version": APP_VERSION,
         "status": "running",
+        "llm_configured": _is_llm_configured(),
         "llm_configured": bool(OPENAI_API_KEY),
+        "auth_required": is_auth_enabled(),
         "docs": "/docs",
+        "endpoints": {
+            "health": "/api/health",
+            "explain": "/api/ai/explain",
+            "generate_tests": "/api/ai/generate-tests",
+            "debug": "/api/ai/debug",
+            "jobs_submit": "/api/jobs/analyze",
+            "jobs_list": "/api/jobs",
+            "jobs_status": "/api/jobs/{job_id}",
+        },
         "endpoints": endpoints,
     }
 
@@ -474,11 +612,107 @@ async def health():
     return {
         "status": "healthy",
         "version": APP_VERSION,
+        "llm_configured": _is_llm_configured(),
         "llm_configured": bool(OPENAI_API_KEY),
+        "auth_required": is_auth_enabled(),
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
 
+def _build_explain_result(query: CodeQuery) -> dict[str, Any]:
+    """Run explain analysis and return serialized AIResponse fields."""
+    language = query.language.lower()
+    analysis, suggestions, metadata = analyze_snippet(
+        code=query.code,
+        query=query.query,
+        context=query.context,
+        language=language,
+    )
+    metadata["query_type"] = query.query
+    metadata["language"] = language
+    metadata["code_length"] = len(query.code)
+    metadata["line_count"] = len(query.code.splitlines())
+    return {
+        "analysis": analysis,
+        "execution": "",
+        "suggestions": suggestions,
+        "metadata": metadata,
+    }
+
+
+def _build_test_generation_result(test_req: TestGeneration) -> dict[str, Any]:
+    """Run test generation and return serialized TestGenerationResponse fields."""
+    language = test_req.language.lower()
+    framework = test_req.framework.lower()
+    tests, metadata = generate_test_cases(test_req.code, language, framework)
+    metadata["code_length"] = len(test_req.code)
+    return {
+        "tests": tests,
+        "count": len(tests),
+        "language": language,
+        "framework": framework,
+        "metadata": metadata,
+    }
+
+
+def _build_debug_result(query: CodeQuery) -> dict[str, Any]:
+    """Run debug analysis and return serialized DebugResponse fields."""
+    language = query.language.lower()
+    details, metadata = find_bugs(query.code, query.query, query.context, language)
+    issues = [
+        f"[{item.severity.upper()}]"
+        + (f" (Line {item.line})" if item.line else "")
+        + f" {item.message}"
+        + (f" — Suggestion: {item.suggestion}" if item.suggestion else "")
+        for item in details
+    ]
+    metadata["language"] = language
+    metadata["code_length"] = len(query.code)
+    return {
+        "issues": issues,
+        "details": [item.model_dump() for item in details],
+        "count": len(details),
+        "metadata": metadata,
+    }
+
+
+def _run_job_operation(req: JobSubmitRequest, report_progress) -> dict[str, Any]:
+    """Execute a submitted analysis job with explicit progress updates."""
+    report_progress(25, "analyzing", f"Running {req.operation} analysis")
+    if req.operation == "explain":
+        payload = _build_explain_result(
+            CodeQuery(
+                code=req.code,
+                query=req.query,
+                context=req.context,
+                language=req.language,
+            )
+        )
+    elif req.operation == "generate-tests":
+        payload = _build_test_generation_result(
+            TestGeneration(
+                code=req.code,
+                language=req.language,
+                framework=req.framework,
+            )
+        )
+    else:
+        payload = _build_debug_result(
+            CodeQuery(
+                code=req.code,
+                query=req.query,
+                context=req.context,
+                language=req.language,
+            )
+        )
+    report_progress(85, "formatting", "Finalizing analysis results")
+    return payload
+@app.post("/api/ai/explain", response_model=AIResponse, dependencies=[Depends(enforce_rate_limit)])
+@app.post(
+    "/api/ai/explain",
+    response_model=AIResponse,
+    dependencies=[Depends(require_api_key)],
+)
 @app.get("/api/ai/capabilities", response_model=CapabilitiesResponse)
 async def get_capabilities():
     """Return supported languages, operations, and test frameworks."""
@@ -502,6 +736,7 @@ async def get_capabilities():
 async def explain_code(query: CodeQuery):
     """Explain code functionality and suggest code quality improvements."""
     try:
+        return AIResponse(**_build_explain_result(query))
         analysis, suggestions, metadata = analyze_snippet(
             code=query.code,
             query=query.query,
@@ -538,12 +773,19 @@ async def explain_code(query: CodeQuery):
         raise HTTPException(status_code=500, detail=f"Analysis failed: {exc}") from exc
 
 
-@app.post("/api/ai/generate-tests", response_model=TestGenerationResponse)
+@app.post("/api/ai/generate-tests", response_model=TestGenerationResponse, dependencies=[Depends(enforce_rate_limit)])
+@app.post(
+    "/api/ai/generate-tests",
+    response_model=TestGenerationResponse,
+    dependencies=[Depends(require_api_key)],
+)
 async def generate_tests(test_req: TestGeneration):
     """Generate unit test stubs and edge-case templates for submitted code."""
     try:
+        return TestGenerationResponse(**_build_test_generation_result(test_req))
         language = test_req.language.lower()
         framework = test_req.framework.lower()
+        tests, metadata = generate_test_cases(test_req.code, language, framework, test_req.local_only)
         tests, metadata = generate_test_cases(
             test_req.code,
             language,
@@ -566,11 +808,18 @@ async def generate_tests(test_req: TestGeneration):
         raise HTTPException(status_code=500, detail=f"Test generation failed: {exc}") from exc
 
 
-@app.post("/api/ai/debug", response_model=DebugResponse)
+@app.post("/api/ai/debug", response_model=DebugResponse, dependencies=[Depends(enforce_rate_limit)])
+@app.post(
+    "/api/ai/debug",
+    response_model=DebugResponse,
+    dependencies=[Depends(require_api_key)],
+)
 async def debug_code(query: CodeQuery):
     """Analyze code for potential bugs, anti-patterns, and syntax errors."""
     try:
+        return DebugResponse(**_build_debug_result(query))
         language = query.language.lower()
+        details, metadata = find_bugs(query.code, query.query, query.context, language, query.local_only)
         details, metadata = find_bugs(
             query.code,
             query.query,
@@ -582,7 +831,7 @@ async def debug_code(query: CodeQuery):
             f"[{item.severity.upper()}]"
             + (f" (Line {item.line})" if item.line else "")
             + f" {item.message}"
-            + (f" — Suggestion: {item.suggestion}" if item.suggestion else "")
+            + (f" \u2014 Suggestion: {item.suggestion}" if item.suggestion else "")
             for item in details
         ]
         metadata["language"] = language
@@ -603,6 +852,51 @@ async def debug_code(query: CodeQuery):
         raise HTTPException(status_code=500, detail=f"Debugging analysis failed: {exc}") from exc
 
 
+@app.post("/api/jobs/analyze", response_model=JobResponse, status_code=202)
+async def submit_analysis_job(req: JobSubmitRequest):
+    """Submit a long-running analysis as a tracked background job."""
+    try:
+        record = job_manager.submit(
+            operation=req.operation,
+            runner=lambda report_progress: _run_job_operation(req, report_progress),
+        )
+        return JobResponse.from_record(record)
+    except JobCapacityError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+
+
+@app.get("/api/jobs", response_model=JobListResponse)
+async def list_analysis_jobs(
+    status: Optional[JobStatus] = Query(None, description="Filter by job status"),
+    limit: int = Query(20, ge=1, le=100, description="Maximum number of jobs to return"),
+):
+    """List tracked background analysis jobs and configured resource bounds."""
+    records, bounds = job_manager.list_jobs(status=status, limit=limit)
+    return JobListResponse(
+        jobs=[JobResponse.from_record(rec) for rec in records],
+        count=len(records),
+        bounds=bounds,
+    )
+
+
+@app.get("/api/jobs/{job_id}", response_model=JobResponse)
+async def get_analysis_job(job_id: str):
+    """Retrieve status, progress, and terminal result or error for a job."""
+    try:
+        record = job_manager.get_job(job_id)
+        return JobResponse.from_record(record)
+    except JobNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.") from exc
+    except JobExpiredError as exc:
+        raise HTTPException(status_code=410, detail=f"Job '{job_id}' has expired.") from exc
+
+
+@app.delete("/api/jobs/{job_id}")
+async def delete_analysis_job(job_id: str):
+    """Cancel a queued job or delete a tracked job record."""
+    if not job_manager.delete_job(job_id):
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
+    return {"deleted": True, "job_id": job_id}
 @app.post("/api/ai/analyze-project", response_model=ProjectAnalysisResponse)
 async def analyze_project_endpoint(request: ProjectAnalysisRequest):
     """Analyze a bounded set of related files, attributing findings per file."""
@@ -644,6 +938,18 @@ def _format_provider_error(exc: Exception) -> str:
         return "Provider returned an unexpected response format."
     return "Configured provider failed."
 # --- AI Provider Boundary ---
+def _call_llm_provider(prompt: str, local_only: bool = False) -> tuple[Optional[str], Optional[str]]:
+    """Call an optional OpenAI-compatible chat completions endpoint.
+
+    Returns a tuple of ``(response_text, error_message)``.
+    If no API key is configured or local_only is True, returns ``(None, None)``.
+def _is_llm_configured() -> bool:
+    """Return True when the active model provider has valid configuration."""
+    try:
+        return get_model_provider().is_configured()
+    except ProviderError:
+        return False
+
 class ProviderErrorCategory(str, Enum):
     """Stable failure categories reported in ``metadata.provider_error_category``."""
 
@@ -810,14 +1116,26 @@ def _call_llm_provider(prompt: str) -> tuple[Optional[str], Optional[ProviderErr
     Returns a tuple of ``(response_text, provider_error)``.
     If no API key is configured, returns ``(None, None)``.
     """
+    if local_only:
+        return None, None
+
     api_key = os.getenv("OPENAI_API_KEY", "").strip()
     if not api_key:
         return None, None
 
-    base_url = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
-    model = os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip()
+def _call_llm_provider(prompt: str) -> tuple[Optional[ProviderResponse], Optional[str]]:
+    """Invoke the configured model provider adapter.
 
+    Returns a tuple of ``(ProviderResponse, error_message)``.
+    If no provider credentials are configured, returns ``(None, None)``.
+    """
     try:
+        provider = get_model_provider()
+    except ProviderError as exc:
+        return None, str(exc)
+
+    return provider.try_complete(prompt)
+
         response = httpx.post(
             f"{base_url}/chat/completions",
             headers={
@@ -1493,8 +1811,25 @@ def analyze_snippet(
         provider_error = None
 
     language = _normalize_language(language)
+    disabled_rules: Optional[list[str]] = None,
+) -> tuple[str, list[str], dict[str, Any]]:
+    """Analyze code using configured LLM provider or deterministic local analyzer."""
+    prompt = _explanation_prompt(code, query, context, language)
+
+    ai_result, provider_error = _call_llm_provider(prompt, local_only=local_only)
+    if ai_result:
+        return (
+            ai_result.content,
+            ["Review AI suggestions before applying them to production code."],
+            {"provider": "openai-compatible", "model": os.getenv("OPENAI_MODEL", "gpt-4o-mini"), "local_only": local_only},
+            {"provider": ai_result.provider, "model": ai_result.model},
+        )
+
     disabled = set(disabled_rules or ())
     if language == "python":
+        analysis, suggestions = _explain_python_locally(code, query, context)
+    elif language in {"typescript", "tsx"}:
+        analysis, suggestions = explain_typescript(code, query, context, language=language)
         analysis, suggestions = _explain_python_locally(code, query, context, disabled_rules=disabled)
     elif language == "java":
         analysis, suggestions = _explain_java_locally(code, query, context)
@@ -1505,6 +1840,8 @@ def analyze_snippet(
     else:
         analysis, suggestions = _explain_generic_locally(code, query, context, language, disabled_rules=disabled)
 
+    metadata: dict[str, Any] = {"provider": "local-analyzer", "local_only": local_only}
+    if provider_error and not local_only:
     metadata: dict[str, Any] = {"provider": "local-analyzer"}
     if provider_error:
         metadata["fallback"] = True
@@ -1519,6 +1856,8 @@ def analyze_snippet(
     return analysis, suggestions, metadata
 
 
+def generate_test_cases(code: str, language: str, framework: str, local_only: bool = False) -> tuple[list[str], dict[str, Any]]:
+    """Generate unit test stubs using AST (Python) or regex patterns (JS/TS)."""
 def _mask_js_ts_comments_and_strings(code: str) -> str:
     """Replace JS/TS comments and literal text with spaces while preserving offsets."""
     return mask_comments_and_strings(code)
@@ -1829,6 +2168,23 @@ def generate_test_cases(
     local_only: bool = False,
 ) -> tuple[list[str], dict[str, Any]]:
     """Generate unit test stubs using AST (Python) or regex patterns (JS/TS)."""
+def generate_test_cases(code: str, language: str, framework: str) -> tuple[list[str], dict[str, Any]]:
+    """Generate unit test stubs using AST (Python/TS) or regex patterns (JS)."""
+    prompt = (
+        f"Generate concise, runnable {framework} unit tests (including edge cases) "
+        f"for the following {language} code. Return only clean code blocks.\n\n"
+        f"```{language}\n{code[:6000]}\n```"
+    )
+    ai_result, provider_error = _call_llm_provider(prompt, local_only=local_only)
+    if ai_result:
+        return [ai_result], {
+            "provider": "openai-compatible",
+            "model": os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
+            "local_only": local_only,
+        return [ai_result.content], {
+            "provider": ai_result.provider,
+            "model": ai_result.model,
+        }
     if not local_only:
         prompt = (
             f"Generate concise, runnable {framework} unit tests (including edge cases) "
@@ -1912,6 +2268,8 @@ def generate_test_cases(
                 "\t})\n"
                 "}"
             )
+    elif language in {"typescript", "tsx"}:
+        tests = generate_typescript_tests(code, framework=framework, language=language)
     else:
         class_methods, class_ranges = _extract_ts_class_methods(code)
         targets = _discover_js_ts_functions(code, class_ranges=class_ranges)
@@ -1935,6 +2293,8 @@ def generate_test_cases(
             "# Wrap reusable logic in named functions and try again."
         )
 
+    metadata: dict[str, Any] = {"provider": "local-analyzer", "local_only": local_only}
+    if provider_error and not local_only:
     metadata: dict[str, Any] = {"provider": "local-analyzer"}
     if provider_error:
         metadata["fallback"] = True
@@ -1948,6 +2308,32 @@ def find_bugs(
     query: str,
     context: str,
     language: str = "python",
+    local_only: bool = False,
+    *,
+    registry: Optional[RuleRegistry] = None,
+    rule_ids: Optional[Iterable[str]] = None,
+    exclude_rule_ids: Optional[Iterable[str]] = None,
+) -> tuple[list[DebugIssue], dict[str, Any]]:
+    """Detect potential bugs, anti-patterns, and syntax errors using the rule registry."""
+    active_registry = registry or default_registry
+    findings = active_registry.run(
+        code,
+        language=language,
+        query=query,
+        context=context,
+        rule_ids=rule_ids,
+        exclude_rule_ids=exclude_rule_ids,
+    )
+    details = [
+        DebugIssue(
+            rule_id=finding.rule_id,
+            severity=finding.severity,
+            message=finding.message,
+            line=finding.line,
+            suggestion=finding.suggestion,
+        )
+        for finding in findings
+    ]
     disabled_rules: Optional[list[str]] = None,
 ) -> tuple[list[DebugIssue], dict[str, Any]]:
     """Detect potential bugs, anti-patterns, and syntax errors."""
@@ -2148,6 +2534,8 @@ def find_bugs(
                         suggestion="Use `log` or `log/slog` for structured logging.",
                     )
                 )
+    elif language in {"typescript", "tsx"}:
+        details = [DebugIssue(**issue) for issue in debug_typescript(code, language=language)]
     else:
         tokens = [token for token in tokenize(code) if token.kind != "comment"]
         for idx, token in enumerate(tokens):
@@ -2199,7 +2587,7 @@ def find_bugs(
                 )
             )
 
-    metadata: dict[str, Any] = {"provider": "local-analyzer"}
+    metadata: dict[str, Any] = {"provider": "local-analyzer", "local_only": local_only}
     if not details:
         metadata["summary"] = "No obvious static issues detected."
 

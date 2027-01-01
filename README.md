@@ -64,6 +64,7 @@ Many AI developer tools require paid subscriptions, mandatory cloud accounts, or
 ## Current capabilities
 
 - A React dashboard connected to the backend's explain, debug, and test-generation endpoints.
+- Parser-backed JavaScript/TypeScript analysis that ignores strings, comments, and regex literals.
 - Local analysis that works without an LLM API key.
 - Optional OpenAI-compatible chat completions integration.
 - Backend tests and a GitHub Actions workflow for backend checks and frontend builds.
@@ -221,6 +222,7 @@ The frontend publishes `sitemap.xml` and `robots.txt` at the site root. The site
 ├── api/                      # API entry point
 ├── app.py                    # FastAPI application and analysis logic
 ├── backend/
+│   ├── js_parser.py          # Dependency-free JavaScript/TypeScript lexer and scanner
 │   └── tests/                # Backend tests
 ├── frontend/                 # React web application
 ├── devfabric-cli/            # Rust CLI scaffold

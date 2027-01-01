@@ -20,6 +20,15 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from backend.js_parser import (
+    ClassInfo,
+    FunctionInfo,
+    StructureResult,
+    analyze_structure,
+    mask_comments_and_strings,
+    tokenize,
+)
+
 # Load local .env file if present (does not override existing env vars)
 load_dotenv()
 
@@ -513,13 +522,68 @@ def _explain_python_locally(code: str, query: str, context: str) -> tuple[str, l
     return "\n".join(parts), suggestions
 
 
+def _format_class_summary(info: ClassInfo) -> str:
+    """Render a class entry for the local analyzer report."""
+    prefix = "abstract " if info.is_abstract else ""
+    label = f"- `{prefix}class {info.name}`"
+    if info.methods:
+        label += ": " + ", ".join(f"`{name}()`" for name in info.methods[:10])
+    return label
+
+
+def _format_function_summary(info: FunctionInfo) -> str:
+    """Render a function entry for the local analyzer report."""
+    prefix = "async " if info.is_async else ""
+    suffix = " (arrow function)" if info.kind == "arrow" else ""
+    return f"- `{prefix}{info.name}()`{suffix}"
+
+
+def _has_member_call(tokens: list[Any], obj: str, member: str) -> bool:
+    """Detect ``obj.member(`` from the token stream without false positives."""
+    for i, token in enumerate(tokens):
+        if token.kind == "identifier" and token.value == obj and i + 3 < len(tokens):
+            if (
+                tokens[i + 1].value == "."
+                and tokens[i + 2].value == member
+                and tokens[i + 3].value == "("
+            ):
+                return True
+    return False
+
+
+def _has_identifier_call(tokens: list[Any], name: str) -> bool:
+    """Detect a direct ``name(`` call from the token stream."""
+    for i, token in enumerate(tokens):
+        if token.kind == "identifier" and token.value == name and i + 1 < len(tokens):
+            if tokens[i + 1].kind == "punctuator" and tokens[i + 1].value == "(":
+                return True
+    return False
+
+
+def _build_js_ts_suggestions(code: str, result: StructureResult) -> list[str]:
+    """Derive suggestions from parsed tokens so strings/comments are ignored."""
+    tokens = [token for token in tokenize(code) if token.kind != "comment"]
+    suggestions: list[str] = []
+    if _has_member_call(tokens, "console", "log"):
+        suggestions.append("Remove leftover `console.log()` calls or replace with a structured logger.")
+    if any(token.kind == "keyword" and token.value == "var" for token in tokens):
+        suggestions.append("Prefer `const` or `let` instead of `var` for block scoping.")
+    uses_network = _has_identifier_call(tokens, "fetch")
+    uses_await = any(token.kind == "keyword" and token.value == "await" for token in tokens)
+    has_try = any(token.kind == "keyword" and token.value == "try" for token in tokens)
+    if (uses_network or uses_await) and not has_try:
+        suggestions.append("Wrap async/network calls in `try/catch` to handle runtime errors gracefully.")
+    if not result.classes and not result.functions:
+        suggestions.append("Wrap reusable logic in named functions or classes so it can be tested.")
+    if not suggestions:
+        suggestions.append("Consider adding unit tests and documenting edge cases for public functions.")
+    return suggestions
+
+
 def _explain_generic_locally(code: str, query: str, context: str, language: str) -> tuple[str, list[str]]:
-    """Heuristic explanation for JavaScript, TypeScript, or other languages."""
+    """Parser-backed explanation for JavaScript and TypeScript code."""
+    result = analyze_structure(code)
     lines = code.splitlines()
-    funcs = re.findall(r"(?:function\s+(\w+)|const\s+(\w+)\s*=\s*(?:async\s*)?\()", code)
-    func_names = [f[0] or f[1] for f in funcs if f[0] or f[1]]
-    classes = re.findall(r"\bclass\s+(\w+)", code)
-    imports = re.findall(r"^\s*import\s+.+", code, flags=re.MULTILINE)
 
     parts = [
         f"**Code Analysis Report (Local {language.title()} Analyzer)**",
@@ -531,28 +595,30 @@ def _explain_generic_locally(code: str, query: str, context: str, language: str)
     parts.append(
         f"\n**Summary**\n"
         f"- Lines of code: {len(lines)}\n"
-        f"- Imports detected: {len(imports)}\n"
-        f"- Classes detected: {len(classes)}\n"
-        f"- Functions detected: {len(func_names)}"
+        f"- Imports detected: {len(result.imports)}\n"
+        f"- Classes detected: {len(result.classes)}\n"
+        f"- Functions detected: {len(result.functions)}"
     )
-    if classes:
-        parts.append("\n**Classes**\n" + "\n".join(f"- `{name}`" for name in classes[:10]))
-    if func_names:
-        parts.append("\n**Functions**\n" + "\n".join(f"- `{name}()`" for name in func_names[:15]))
-    if "async " in code or "await " in code:
+    if result.imports:
+        parts.append("\n**Imports**\n" + "\n".join(f"- `{imp}`" for imp in result.imports[:10]))
+    if result.classes:
+        parts.append("\n**Classes**\n" + "\n".join(_format_class_summary(info) for info in result.classes[:10]))
+    if result.functions:
+        parts.append(
+            "\n**Functions**\n" + "\n".join(_format_function_summary(info) for info in result.functions[:15])
+        )
+    if result.exports:
+        parts.append("\n**Exports**\n" + "\n".join(f"- `{name}`" for name in result.exports[:10]))
+    if result.has_async:
         parts.append("\n**Async Patterns**\n- Asynchronous code (`async`/`await`) detected.")
+    if not result.ok:
+        parts.append(
+            "\n**Parse Warnings**\n"
+            "- Code could not be fully parsed; the structure below is best-effort.\n"
+            + "\n".join(f"- {error.message}" for error in result.errors[:5])
+        )
 
-    suggestions: list[str] = []
-    if "console.log(" in code:
-        suggestions.append("Remove leftover `console.log()` calls or replace with a structured logger.")
-    if "var " in code:
-        suggestions.append("Prefer `const` or `let` instead of `var` for block scoping.")
-    if "try" not in code and ("fetch(" in code or "await " in code):
-        suggestions.append("Wrap async/network calls in `try/catch` to handle runtime errors gracefully.")
-    if not suggestions:
-        suggestions.append("Consider adding unit tests and documenting edge cases for public functions.")
-
-    return "\n".join(parts), suggestions
+    return "\n".join(parts), _build_js_ts_suggestions(code, result)
 
 
 def analyze_snippet(
@@ -595,55 +661,8 @@ def analyze_snippet(
 
 
 def _mask_js_ts_comments_and_strings(code: str) -> str:
-    """Replace JS/TS comments and string literals with spaces while preserving offsets."""
-    chars = list(code)
-    n = len(code)
-    i = 0
-    while i < n:
-        ch = code[i]
-        nxt = code[i + 1] if i + 1 < n else ""
-        if ch == "/" and nxt == "/":
-            chars[i] = " "
-            chars[i + 1] = " "
-            i += 2
-            while i < n and code[i] != "\n":
-                chars[i] = " "
-                i += 1
-            continue
-        if ch == "/" and nxt == "*":
-            chars[i] = " "
-            chars[i + 1] = " "
-            i += 2
-            while i < n:
-                if code[i] == "*" and i + 1 < n and code[i + 1] == "/":
-                    chars[i] = " "
-                    chars[i + 1] = " "
-                    i += 2
-                    break
-                if code[i] != "\n":
-                    chars[i] = " "
-                i += 1
-            continue
-        if ch in {"'", '"', "`"}:
-            quote = ch
-            chars[i] = " "
-            i += 1
-            while i < n:
-                c = code[i]
-                if c == "\\":
-                    chars[i] = " "
-                    if i + 1 < n and code[i + 1] != "\n":
-                        chars[i + 1] = " "
-                    i += 2
-                    continue
-                if c != "\n":
-                    chars[i] = " "
-                i += 1
-                if c == quote:
-                    break
-            continue
-        i += 1
-    return "".join(chars)
+    """Replace JS/TS comments and literal text with spaces while preserving offsets."""
+    return mask_comments_and_strings(code)
 
 
 def _find_matching_brace(text: str, open_idx: int) -> int:
@@ -1022,34 +1041,52 @@ def find_bugs(
                 )
             )
     else:
-        for idx, line in enumerate(code.splitlines(), start=1):
-            if re.search(r"(?<![=!])==(?!=)", line):
+        tokens = [token for token in tokenize(code) if token.kind != "comment"]
+        for idx, token in enumerate(tokens):
+            if token.kind == "punctuator" and token.value in ("==", "!="):
                 details.append(
                     DebugIssue(
                         severity="warning",
-                        message="Loose equality `==` can cause unexpected type coercion.",
-                        line=idx,
-                        suggestion="Prefer strict equality `===`.",
+                        message=f"Loose equality `{token.value}` can cause unexpected type coercion.",
+                        line=token.line,
+                        suggestion=f"Prefer strict equality `{token.value}=`.",
                     )
                 )
-            if "eval(" in line:
-                details.append(
-                    DebugIssue(
-                        severity="error",
-                        message="Use of `eval()` introduces security risks.",
-                        line=idx,
-                        suggestion="Avoid dynamic code evaluation; use safe parsers or lookup tables.",
+            if token.kind == "identifier" and token.value == "eval":
+                if idx + 1 < len(tokens) and tokens[idx + 1].value == "(":
+                    details.append(
+                        DebugIssue(
+                            severity="error",
+                            message="Use of `eval()` introduces security risks.",
+                            line=token.line,
+                            suggestion="Avoid dynamic code evaluation; use safe parsers or lookup tables.",
+                        )
                     )
-                )
-            if "console.log(" in line:
-                details.append(
-                    DebugIssue(
-                        severity="info",
-                        message="Found `console.log()` statement.",
-                        line=idx,
-                        suggestion="Remove debug logging before committing or use a logger.",
+            if token.kind == "identifier" and token.value == "console":
+                if (
+                    idx + 3 < len(tokens)
+                    and tokens[idx + 1].value == "."
+                    and tokens[idx + 2].value == "log"
+                    and tokens[idx + 3].value == "("
+                ):
+                    details.append(
+                        DebugIssue(
+                            severity="info",
+                            message="Found `console.log()` statement.",
+                            line=token.line,
+                            suggestion="Remove debug logging before committing or use a logger.",
+                        )
                     )
+
+        for error in analyze_structure(code).errors:
+            details.append(
+                DebugIssue(
+                    severity="error",
+                    message=error.message,
+                    line=error.line,
+                    suggestion="Check for missing or extra brackets, braces, or parentheses.",
                 )
+            )
 
     metadata: dict[str, Any] = {"provider": "local-analyzer"}
     if not details:

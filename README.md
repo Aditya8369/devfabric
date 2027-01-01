@@ -346,9 +346,22 @@ Locally generated snippets are templates, not guaranteed runnable tests. The exa
 | `OPENAI_API_KEY` | *(unset)* | Optional key for an OpenAI-compatible provider |
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Provider API base URL |
 | `OPENAI_MODEL` | `gpt-4o-mini` | Model name sent to the provider |
+| `DEVFABRIC_API_KEYS` | *(unset)* | Optional comma-separated API keys to protect `/api/ai/*` endpoints |
+| `DEVFABRIC_API_KEY` | *(unset)* | Optional single API key fallback (merged with `DEVFABRIC_API_KEYS`) |
 | `DEVFABRIC_API_URL` | `http://127.0.0.1:8000` | Backend URL used by the Rust CLI prototype |
 
 Do not commit `.env` files or credentials.
+
+## Authentication for shared deployments
+
+By default, `DEVFABRIC_API_KEYS` is unset and DevFabric runs in **public mode** so local development requires no credentials.
+
+When deploying DevFabric beyond a trusted local environment, set `DEVFABRIC_API_KEYS` to one or more comma-separated secret tokens (for example, `DEVFABRIC_API_KEYS=token-primary,token-next` for key rotation):
+
+- **Credential storage:** Configure keys only in backend environment variables (or your hosting provider's secret store). Never embed API keys in frontend build variables or commit `.env`.
+- **Protected vs. public endpoints:** `GET /` and `GET /api/health` remain public and expose `"auth_required": true | false`. All analysis endpoints (`POST /api/ai/explain`, `POST /api/ai/generate-tests`, `POST /api/ai/debug`) require authentication when keys are configured.
+- **Request validation:** Clients may pass a configured token using either `Authorization: Bearer <token>` or `X-API-Key: <token>`. The web UI automatically prompts for an API key when `auth_required` is `true` and stores it in `sessionStorage` for the active browser tab.
+- **Failure responses:** Missing, malformed, or invalid credentials return `401 Unauthorized` with a `WWW-Authenticate: Bearer` header and a JSON `detail` message.
 
 ## Important notes
     ## Provider failure categories

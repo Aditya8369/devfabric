@@ -1,3 +1,4 @@
+import React, { useEffect, useState } from 'react';
 import React, { useEffect, useRef, useState } from 'react';
 import './App.css';
 import {
@@ -142,6 +143,42 @@ function App() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [authRequired, setAuthRequired] = useState(false);
+  const [apiKey, setApiKey] = useState(() => {
+    try {
+      return window.sessionStorage.getItem('devfabric_api_key') || '';
+    } catch {
+      return '';
+    }
+  });
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/health')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && data && typeof data.auth_required === 'boolean') {
+          setAuthRequired(data.auth_required);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleApiKeyChange = (value) => {
+    setApiKey(value);
+    try {
+      if (value) {
+        window.sessionStorage.setItem('devfabric_api_key', value);
+      } else {
+        window.sessionStorage.removeItem('devfabric_api_key');
+      }
+    } catch {
+      // Ignore storage errors in restricted browser contexts.
+    }
+  };
   const [history, setHistory] = useState(readHistory);
   const [storageWarning, setStorageWarning] = useState('');
 
@@ -350,11 +387,17 @@ function App() {
           };
 
     try {
+      const headers = { 'Content-Type': 'application/json' };
+      if (apiKey.trim()) {
+        headers.Authorization = `Bearer ${apiKey.trim()}`;
+      }
+
+      const res = await fetch(selectedOp.endpoint, {
       const useStream = streaming && operation === 'explain';
       setStreamActive(useStream);
       const res = await fetch(useStream ? '/api/ai/explain/stream' : opConfig.endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify(payload),
         signal: controller.signal,
       });
@@ -391,6 +434,9 @@ function App() {
       }
 
       if (!res.ok) {
+        if (res.status === 401) {
+          setAuthRequired(true);
+        }
         const detail =
           typeof data.detail === 'string'
             ? data.detail
@@ -753,6 +799,20 @@ function App() {
                 value={context}
                 onChange={handleContextChange}
                 placeholder="e.g., FastAPI route handler, homework helper, performance review..."
+              />
+            </div>
+          )}
+
+          {authRequired && (
+            <div className="context-row">
+              <label htmlFor="api-key-input">API key (required for this deployment)</label>
+              <input
+                id="api-key-input"
+                type="password"
+                autoComplete="off"
+                value={apiKey}
+                onChange={(e) => handleApiKeyChange(e.target.value)}
+                placeholder="Enter Bearer / X-API-Key token..."
               />
             </div>
           )}

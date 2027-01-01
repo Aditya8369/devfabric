@@ -25,6 +25,7 @@
   --info: #58a6ff;
   --success-bg: rgba(46, 160, 67, 0.15);
   --success-border: #2ea043;
+  --focus-ring: #79c0ff;
   --hero-start: #161b22;
   --footer-bg: #0a0d11;
 }
@@ -317,8 +318,26 @@ textarea::placeholder {
 textarea:focus,
 select:focus,
 input:focus {
-  outline: none;
   border-color: var(--accent);
+}
+
+/* Show a consistent keyboard focus indicator on all focusable elements. */
+:root :focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 3px;
+}
+
+@supports not selector(:focus-visible) {
+  :root :focus {
+    outline: 3px solid var(--focus-ring);
+    outline-offset: 3px;
+  }
+}
+
+@media (forced-colors: active) {
+  :root :focus-visible {
+    outline-color: Highlight;
+  }
 }
 
 .context-row {

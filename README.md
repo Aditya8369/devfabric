@@ -65,6 +65,7 @@ Many AI developer tools require paid subscriptions, mandatory cloud accounts, or
 
 - A React dashboard connected to the backend's explain, debug, and test-generation endpoints.
 - Parser-backed JavaScript/TypeScript analysis that ignores strings, comments, and regex literals.
+- Bounded multi-file project analysis that attributes every finding to its file and resolves cross-file references.
 - Local analysis that works without an LLM API key.
 - Optional OpenAI-compatible chat completions integration.
 - Backend tests and a GitHub Actions workflow for backend checks and frontend builds.
@@ -153,6 +154,7 @@ Open `http://localhost:3000` to use DevFabric. The API runs at `http://127.0.0.1
 | `POST` | `/api/ai/explain` | Explain code and return quality suggestions |
 | `POST` | `/api/ai/debug` | Report selected potential issues |
 | `POST` | `/api/ai/generate-tests` | Generate test snippets |
+| `POST` | `/api/ai/analyze-project` | Analyze related files together, attributing findings per file |
 
 The API accepts Python, JavaScript, and TypeScript code. See `/docs` for request and response schemas.
 
@@ -184,6 +186,14 @@ curl -X POST http://127.0.0.1:8000/api/ai/debug -H "Content-Type: application/js
 ~~~bash
 curl -X POST http://127.0.0.1:8000/api/ai/generate-tests -H "Content-Type: application/json" -d '{"code":"def add(a, b): return a + b","language":"python","framework":"pytest"}'
 ~~~
+
+**Analyze a project**
+
+~~~bash
+curl -X POST http://127.0.0.1:8000/api/ai/analyze-project -H "Content-Type: application/json" -d '{"files":[{"path":"src/util.js","content":"export const value = 1;\n"},{"path":"src/main.js","content":"import { value } from \"./util.js\";\nconsole.log(value);\n"}]}'
+~~~
+
+Paths must be project-relative: absolute paths and `..` segments are rejected, and backslashes are normalized to `/`. Each request is limited to a bounded number of files and total size.
 
 Do not include API keys or other secrets in request payloads.
 

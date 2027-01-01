@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import os
+import posixpath
 import re
 from datetime import datetime, timezone
 from typing import Any, Optional
@@ -47,6 +48,23 @@ CORS_ORIGINS = ["*"] if _raw_cors == "*" else [o.strip() for o in _raw_cors.spli
 
 MAX_CODE_LENGTH = 50_000
 
+# Project analysis limits keep a multi-file request bounded.
+MAX_PROJECT_FILES = 20
+MAX_PROJECT_FILE_LENGTH = MAX_CODE_LENGTH
+MAX_PROJECT_TOTAL_LENGTH = 200_000
+MAX_PROJECT_PATH_LENGTH = 200
+
+# File extension -> analyzer language. Files with other extensions are skipped.
+PROJECT_EXTENSION_LANGUAGES: dict[str, str] = {
+    "py": "python",
+    "js": "javascript",
+    "jsx": "javascript",
+    "mjs": "javascript",
+    "cjs": "javascript",
+    "ts": "typescript",
+    "tsx": "typescript",
+}
+
 # Single source of truth for analyzer capabilities and request validation.
 SUPPORTED_TEST_FRAMEWORKS: dict[str, tuple[str, ...]] = {
     "python": ("pytest", "unittest"),
@@ -77,6 +95,13 @@ ANALYZER_OPERATIONS: tuple[dict[str, str], ...] = (
         "endpoint": "/api/ai/debug",
         "description": "Analyze code for potential bugs, anti-patterns, and syntax errors.",
     },
+    {
+        "id": "analyze-project",
+        "key": "analyze_project",
+        "method": "POST",
+        "endpoint": "/api/ai/analyze-project",
+        "description": "Analyze a bounded set of related source files and report findings per file.",
+    },
 )
 
 
@@ -96,6 +121,37 @@ def _normalize_language(value: str) -> str:
         supported = ", ".join(SUPPORTED_LANGUAGES)
         raise ValueError(f"Unsupported language '{value}'. Supported languages: {supported}.")
     return normalized
+
+
+def _normalize_project_path(value: str) -> str:
+    """Validate and normalize a project-relative file path.
+
+    Paths must be relative and POSIX-style with no traversal (``..``), empty,
+    or ``.`` segments, so every finding maps to a safe, unambiguous location.
+    """
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("Each file path must be a non-empty string.")
+    if "\x00" in value:
+        raise ValueError("File paths must not contain null bytes.")
+
+    normalized = value.strip().replace("\\", "/")
+    if len(normalized) > MAX_PROJECT_PATH_LENGTH:
+        raise ValueError(f"File path exceeds maximum length of {MAX_PROJECT_PATH_LENGTH} characters.")
+
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    if normalized.startswith("/") or re.match(r"^[A-Za-z]:", normalized):
+        raise ValueError(f"File path '{value}' must be relative, not absolute.")
+
+    if any(segment in ("", ".", "..") for segment in normalized.split("/")):
+        raise ValueError(f"File path '{value}' must not contain empty, '.', or '..' segments.")
+    return normalized
+
+
+def _project_language_for_path(path: str) -> Optional[str]:
+    """Return the analyzer language for a file path, or ``None`` if unsupported."""
+    _, _, extension = path.rpartition(".")
+    return PROJECT_EXTENSION_LANGUAGES.get(extension.lower())
 
 
 # --- Pydantic Models ---
@@ -187,6 +243,91 @@ class DebugResponse(BaseModel):
     issues: list[str] = Field(default_factory=list, description="Human-readable issue summaries")
     details: list[DebugIssue] = Field(default_factory=list, description="Structured issue details")
     count: int = Field(..., description="Number of detected issues")
+    metadata: dict[str, Any] = Field(default_factory=dict, description="Response metadata")
+
+
+class ProjectFile(BaseModel):
+    """A single source file submitted for project analysis."""
+
+    path: str = Field(..., description="Project-relative file path")
+    content: str = Field(..., description="File contents")
+
+    @field_validator("path")
+    @classmethod
+    def validate_path(cls, value: str) -> str:
+        return _normalize_project_path(value)
+
+    @field_validator("content")
+    @classmethod
+    def validate_content(cls, value: str) -> str:
+        if not value or not value.strip():
+            raise ValueError("File contents must not be empty.")
+        if len(value) > MAX_PROJECT_FILE_LENGTH:
+            raise ValueError(f"File exceeds maximum length of {MAX_PROJECT_FILE_LENGTH} characters.")
+        return value
+
+
+class ProjectAnalysisRequest(BaseModel):
+    """Request to analyze a bounded set of related source files."""
+
+    files: list[ProjectFile] = Field(..., description="Related source files to analyze together")
+    query: str = Field("analyze", description="What to do with the project")
+    context: str = Field("", description="Optional project or task context")
+
+    @field_validator("files")
+    @classmethod
+    def validate_files(cls, value: list[ProjectFile]) -> list[ProjectFile]:
+        if not value:
+            raise ValueError("At least one file is required.")
+        if len(value) > MAX_PROJECT_FILES:
+            raise ValueError(f"A project may contain at most {MAX_PROJECT_FILES} files.")
+        return value
+
+    @model_validator(mode="after")
+    def validate_limits(self) -> "ProjectAnalysisRequest":
+        paths = [project_file.path for project_file in self.files]
+        if len(set(paths)) != len(paths):
+            raise ValueError("File paths must be unique.")
+        total_length = sum(len(project_file.content) for project_file in self.files)
+        if total_length > MAX_PROJECT_TOTAL_LENGTH:
+            raise ValueError(
+                f"Total project size exceeds the maximum of {MAX_PROJECT_TOTAL_LENGTH} characters."
+            )
+        return self
+
+
+class ProjectFileSummary(BaseModel):
+    """Per-file analysis summary for a project request."""
+
+    path: str = Field(..., description="Normalized project-relative file path")
+    language: Optional[str] = Field(None, description="Detected analyzer language, if any")
+    line_count: int = Field(..., description="Number of lines in the file")
+    imports: list[str] = Field(default_factory=list, description="Detected imports")
+    references: list[str] = Field(default_factory=list, description="Resolved in-project references")
+    unresolved_references: list[str] = Field(
+        default_factory=list, description="Relative references not present in the submitted set"
+    )
+    finding_count: int = Field(..., description="Number of findings for this file")
+    skipped: bool = Field(False, description="True when the file type is not analyzed")
+    skip_reason: Optional[str] = Field(None, description="Why the file was skipped, if applicable")
+
+
+class ProjectFinding(BaseModel):
+    """A finding attributed to a specific project file."""
+
+    path: str = Field(..., description="File the finding belongs to")
+    severity: str = Field(..., description="info, warning, or error")
+    message: str = Field(..., description="Description of the potential issue")
+    line: Optional[int] = Field(None, description="1-indexed line number if available")
+    suggestion: str = Field("", description="Recommended fix or debugging step")
+
+
+class ProjectAnalysisResponse(BaseModel):
+    """Project-wide analysis response with per-file attribution."""
+
+    files: list[ProjectFileSummary] = Field(default_factory=list, description="Per-file summaries")
+    findings: list[ProjectFinding] = Field(default_factory=list, description="Findings across all files")
+    count: int = Field(..., description="Number of findings across all files")
     metadata: dict[str, Any] = Field(default_factory=dict, description="Response metadata")
 
 
@@ -352,6 +493,25 @@ async def debug_code(query: CodeQuery):
         raise
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Debugging analysis failed: {exc}") from exc
+
+
+@app.post("/api/ai/analyze-project", response_model=ProjectAnalysisResponse)
+async def analyze_project_endpoint(request: ProjectAnalysisRequest):
+    """Analyze a bounded set of related files, attributing findings per file."""
+    try:
+        summaries, findings, metadata = analyze_project(request.files, request.query, request.context)
+        metadata["query_type"] = request.query
+
+        return ProjectAnalysisResponse(
+            files=summaries,
+            findings=findings,
+            count=len(findings),
+            metadata=metadata,
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Project analysis failed: {exc}") from exc
 
 
 # --- AI Provider Boundary ---
@@ -1093,6 +1253,161 @@ def find_bugs(
         metadata["summary"] = "No obvious static issues detected."
 
     return details, metadata
+
+
+def _extract_imports(language: str, content: str) -> list[str]:
+    """Return the import modules/statements declared in a file."""
+    if language == "python":
+        try:
+            tree = ast.parse(content)
+        except SyntaxError:
+            return []
+        modules: list[str] = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                modules.extend(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                modules.append("." * (node.level or 0) + (node.module or ""))
+        return modules
+    return list(analyze_structure(content).imports)
+
+
+def _extract_relative_references(language: str, content: str) -> list[str]:
+    """Return relative import specifiers so they can be resolved across files.
+
+    Bare and absolute specifiers (third-party packages, standard library) are
+    external and omitted.
+    """
+    specifiers: list[str] = []
+    if language == "python":
+        try:
+            tree = ast.parse(content)
+        except SyntaxError:
+            return specifiers
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and (node.level or 0) > 0:
+                specifiers.append("." * node.level + (node.module or ""))
+        return specifiers
+
+    # JS/TS: read specifiers from the token stream so strings/comments cannot
+    # be mistaken for imports and the quoted specifier is preserved.
+    tokens = [token for token in tokenize(content) if token.kind != "comment"]
+    for i, token in enumerate(tokens):
+        if token.value not in ("from", "import") or token.kind not in ("keyword", "identifier"):
+            continue
+        specifier_token = tokens[i + 1] if i + 1 < len(tokens) else None
+        if specifier_token is None or specifier_token.kind != "string":
+            continue
+        specifier = specifier_token.value
+        if len(specifier) >= 2 and specifier[0] in ("'", '"') and specifier[-1] == specifier[0]:
+            specifier = specifier[1:-1]
+        if specifier.startswith("."):
+            specifiers.append(specifier)
+    return specifiers
+
+
+def _resolve_reference(
+    from_path: str, specifier: str, language: str, known_paths: set[str]
+) -> Optional[str]:
+    """Resolve a relative specifier to a submitted file path, if present."""
+    base_dir = posixpath.dirname(from_path)
+    if language == "python":
+        level = len(specifier) - len(specifier.lstrip("."))
+        module = specifier[level:]
+        for _ in range(level - 1):
+            base_dir = posixpath.dirname(base_dir)
+        parts = [part for part in module.split(".") if part]
+        target = posixpath.normpath(posixpath.join(base_dir, *parts))
+        candidates = [f"{target}.py", posixpath.join(target, "__init__.py")]
+    else:
+        target = posixpath.normpath(posixpath.join(base_dir, specifier))
+        candidates = [f"{target}{ext}" for ext in ("", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")]
+        candidates += [
+            posixpath.join(target, f"index{ext}") for ext in (".ts", ".tsx", ".js", ".jsx")
+        ]
+
+    for candidate in candidates:
+        if candidate in known_paths:
+            return candidate
+    return None
+
+
+def analyze_project(
+    files: list[ProjectFile], query: str, context: str
+) -> tuple[list[ProjectFileSummary], list[ProjectFinding], dict[str, Any]]:
+    """Analyze related source files, attributing every finding to its file.
+
+    Files are analyzed with the same local analyzer used by the single-file
+    endpoints. Relative imports are resolved against the submitted set so
+    cross-file references are reported explicitly.
+    """
+    known_paths = {project_file.path for project_file in files}
+    summaries: list[ProjectFileSummary] = []
+    findings: list[ProjectFinding] = []
+
+    for project_file in files:
+        language = _project_language_for_path(project_file.path)
+        line_count = len(project_file.content.splitlines())
+
+        if language is None:
+            summaries.append(
+                ProjectFileSummary(
+                    path=project_file.path,
+                    line_count=line_count,
+                    finding_count=0,
+                    skipped=True,
+                    skip_reason="Unsupported file type for local analysis.",
+                )
+            )
+            continue
+
+        issues, _ = find_bugs(project_file.content, query, context, language)
+        for issue in issues:
+            findings.append(
+                ProjectFinding(
+                    path=project_file.path,
+                    severity=issue.severity,
+                    message=issue.message,
+                    line=issue.line,
+                    suggestion=issue.suggestion,
+                )
+            )
+
+        references: list[str] = []
+        unresolved: list[str] = []
+        for specifier in _extract_relative_references(language, project_file.content):
+            target = _resolve_reference(project_file.path, specifier, language, known_paths)
+            if target is None:
+                unresolved.append(specifier)
+            elif target != project_file.path and target not in references:
+                references.append(target)
+
+        summaries.append(
+            ProjectFileSummary(
+                path=project_file.path,
+                language=language,
+                line_count=line_count,
+                imports=_extract_imports(language, project_file.content),
+                references=references,
+                unresolved_references=unresolved,
+                finding_count=len(issues),
+            )
+        )
+
+    analyzed = sum(1 for summary in summaries if not summary.skipped)
+    metadata: dict[str, Any] = {
+        "provider": "local-analyzer",
+        "file_count": len(files),
+        "analyzed_file_count": analyzed,
+        "skipped_file_count": len(files) - analyzed,
+        "finding_count": len(findings),
+        "limits": {
+            "max_files": MAX_PROJECT_FILES,
+            "max_file_length": MAX_PROJECT_FILE_LENGTH,
+            "max_total_length": MAX_PROJECT_TOTAL_LENGTH,
+        },
+    }
+    return summaries, findings, metadata
 
 
 # --- Entry Point ---

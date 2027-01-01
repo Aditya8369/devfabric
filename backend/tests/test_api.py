@@ -119,7 +119,7 @@ def test_capabilities_endpoint_matches_validation_and_routes():
     assert data["max_code_length"] > 0
 
     operation_ids = {op["id"] for op in data["operations"]}
-    assert operation_ids == {"explain", "generate-tests", "debug"}
+    assert operation_ids == {"explain", "generate-tests", "debug", "analyze-project"}
 
     root_endpoints = client.get("/").json()["endpoints"]
     assert root_endpoints["capabilities"] == "/api/ai/capabilities"

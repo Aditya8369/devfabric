@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import './App.css';
+import QuickStart from './QuickStart';
 import ResultsComparison from './ResultsComparison';
 import KeyboardShortcuts, { ANALYZE_SHORTCUT, ShortcutBadge, ShortcutTooltip } from './KeyboardShortcuts';
 
@@ -473,6 +474,7 @@ function App() {
           Open-source AI-powered Developer Experience Platform for code understanding,
           debugging, automated test generation, and code quality checks.
         </p>
+        <QuickStart />
         <KeyboardShortcuts />
       </header>
 

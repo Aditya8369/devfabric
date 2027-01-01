@@ -817,6 +817,7 @@ def _build_js_ts_test_stub(
     class_name: Optional[str] = None,
     is_static: bool = False,
     framework: str = "jest",
+    include_import: bool = True,
 ) -> str:
     """Build a framework-appropriate ``describe`` stub for a JS/TS function or class method."""
     fn_prefix = "async () => {" if is_async else "() => {"
@@ -832,7 +833,7 @@ def _build_js_ts_test_stub(
         call_hint = f"call {await_kw}{name}(...)"
 
     if framework == "mocha":
-        header = "import assert from 'node:assert/strict';\n\n"
+        header = "import assert from 'node:assert/strict';\n\n" if include_import else ""
         assertion = "assert.ok(true);"
     else:
         header = ""
@@ -854,12 +855,32 @@ def _build_js_ts_test_stub(
 
 
 def _to_pascal_case(name: str) -> str:
-    """Convert a snake_case or identifier name into PascalCase for TestCase classes."""
-    return "".join(part.capitalize() for part in name.split("_") if part) or "Target"
+    """Convert an identifier into PascalCase while preserving internal camelCase."""
+    parts = [part[0].upper() + part[1:] for part in name.split("_") if part]
+    return "".join(parts) or "Target"
 
 
-def _build_python_test_stub(node: ast.AST, framework: str) -> Optional[str]:
+def _unique_unittest_class_name(raw_name: str, used_names: set[str]) -> str:
+    """Return a unique ``Test*`` class name for a Python unittest stub."""
+    base = f"Test{_to_pascal_case(raw_name)}"
+    candidate = base
+    suffix = 2
+    while candidate in used_names:
+        candidate = f"{base}_{suffix}"
+        suffix += 1
+    used_names.add(candidate)
+    return candidate
+
+
+def _build_python_test_stub(
+    node: ast.AST,
+    framework: str,
+    used_class_names: Optional[set[str]] = None,
+) -> Optional[str]:
     """Build a pytest or unittest stub for a top-level Python function or class."""
+    if used_class_names is None:
+        used_class_names = set()
+
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
         args = [a.arg for a in node.args.args if a.arg != "self"]
         arg_setup = ", ".join(f"{a}=None" for a in args)
@@ -870,7 +891,7 @@ def _build_python_test_stub(node: ast.AST, framework: str) -> Optional[str]:
 
         if framework == "unittest":
             base_cls = "unittest.IsolatedAsyncioTestCase" if is_async else "unittest.TestCase"
-            cls_name = f"Test{_to_pascal_case(node.name)}"
+            cls_name = _unique_unittest_class_name(node.name, used_class_names)
             return (
                 f"import unittest\n\n\n"
                 f"class {cls_name}({base_cls}):\n"
@@ -901,7 +922,7 @@ def _build_python_test_stub(node: ast.AST, framework: str) -> Optional[str]:
 
     if isinstance(node, ast.ClassDef):
         if framework == "unittest":
-            cls_name = f"Test{_to_pascal_case(node.name)}"
+            cls_name = _unique_unittest_class_name(node.name, used_class_names)
             return (
                 f"import unittest\n\n\n"
                 f"class {cls_name}(unittest.TestCase):\n"
@@ -941,8 +962,9 @@ def generate_test_cases(code: str, language: str, framework: str) -> tuple[list[
     if language == "python":
         try:
             tree = ast.parse(code)
+            used_class_names: set[str] = set()
             for node in tree.body:
-                stub = _build_python_test_stub(node, framework)
+                stub = _build_python_test_stub(node, framework, used_class_names)
                 if stub:
                     tests.append(stub)
         except SyntaxError as exc:
@@ -969,7 +991,7 @@ def generate_test_cases(code: str, language: str, framework: str) -> tuple[list[
 
         targets.extend(class_methods)
 
-        for target in targets[:6]:
+        for idx, target in enumerate(targets[:6]):
             tests.append(
                 _build_js_ts_test_stub(
                     name=target["name"],
@@ -977,6 +999,7 @@ def generate_test_cases(code: str, language: str, framework: str) -> tuple[list[
                     class_name=target.get("class_name"),
                     is_static=target.get("is_static", False),
                     framework=framework,
+                    include_import=(idx == 0),
                 )
             )
 

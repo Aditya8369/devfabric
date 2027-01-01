@@ -56,9 +56,27 @@ const OPERATIONS = [
   },
 ];
 
+const TEST_FRAMEWORKS = {
+  python: [
+    { value: 'pytest', label: 'pytest' },
+    { value: 'unittest', label: 'unittest' },
+  ],
+  javascript: [
+    { value: 'jest', label: 'Jest' },
+    { value: 'vitest', label: 'Vitest' },
+    { value: 'mocha', label: 'Mocha' },
+  ],
+  typescript: [
+    { value: 'jest', label: 'Jest' },
+    { value: 'vitest', label: 'Vitest' },
+    { value: 'mocha', label: 'Mocha' },
+  ],
+};
+
 function App() {
   const [code, setCode] = useState(SAMPLE_SNIPPETS.python);
   const [language, setLanguage] = useState('python');
+  const [framework, setFramework] = useState('pytest');
   const [operation, setOperation] = useState('explain');
   const [context, setContext] = useState('');
   const [response, setResponse] = useState(null);
@@ -75,6 +93,10 @@ function App() {
   const handleLanguageChange = (e) => {
     const nextLang = e.target.value;
     setLanguage(nextLang);
+    const availableFrameworks = TEST_FRAMEWORKS[nextLang] || TEST_FRAMEWORKS.python;
+    if (!availableFrameworks.some((fw) => fw.value === framework)) {
+      setFramework(availableFrameworks[0].value);
+    }
     setResponse(null);
     setError('');
   };
@@ -103,7 +125,7 @@ function App() {
         ? {
             code,
             language,
-            framework: language === 'python' ? 'pytest' : 'jest',
+            framework,
           }
         : {
             code,
@@ -265,6 +287,19 @@ function App() {
                 <option value="javascript">JavaScript</option>
                 <option value="typescript">TypeScript</option>
               </select>
+              {operation === 'generate-tests' && (
+                <select
+                  aria-label="Test framework"
+                  value={framework}
+                  onChange={(e) => setFramework(e.target.value)}
+                >
+                  {(TEST_FRAMEWORKS[language] || TEST_FRAMEWORKS.python).map((fw) => (
+                    <option key={fw.value} value={fw.value}>
+                      {fw.label}
+                    </option>
+                  ))}
+                </select>
+              )}
               <button type="button" className="btn-secondary" onClick={handleLoadSample}>
                 Load Sample
               </button>

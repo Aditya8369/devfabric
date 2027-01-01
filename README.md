@@ -64,6 +64,8 @@ Many AI developer tools require paid subscriptions, mandatory cloud accounts, or
 ## Current capabilities
 
 - A React dashboard connected to the backend's explain, debug, and test-generation endpoints.
+- Parser-backed JavaScript/TypeScript analysis that ignores strings, comments, and regex literals.
+- Bounded multi-file project analysis that attributes every finding to its file and resolves cross-file references.
 - Local analysis that works without an LLM API key.
 - Optional OpenAI-compatible chat completions integration.
 - Backend tests and a GitHub Actions workflow for backend checks and frontend builds.
@@ -142,6 +144,68 @@ python dev.py --run
 
 Open `http://localhost:3000` to use DevFabric. The API runs at `http://127.0.0.1:8000`, and its interactive documentation is at `http://127.0.0.1:8000/docs`. Press **Ctrl+C** in the terminal to stop both services.
 
+### Run the backend and frontend separately
+
+After installing the dependencies described above, you can run each
+service independently for development and debugging.
+
+**Terminal 1 — FastAPI backend**
+
+From the repository root, activate your Python virtual environment
+if you created one, then run:
+
+```bash
+python -m uvicorn app:app --reload --host 127.0.0.1 --port 8000
+```
+
+The API is available at `http://127.0.0.1:8000`.
+Interactive API documentation is available at
+`http://127.0.0.1:8000/docs`.
+
+**Terminal 2 — React frontend**
+
+From the repository root:
+
+```bash
+cd frontend
+npm start
+```
+
+Open `http://localhost:3000` in your browser.
+If port 3000 is occupied, use the alternative port displayed by the frontend terminal, including for the proxy health check.
+
+#### How the frontend connects to the backend
+
+The React application uses relative `/api` request paths.
+The development server forwards these requests to
+`http://127.0.0.1:8000` using the `proxy` setting in
+`frontend/package.json`.
+
+If you change the backend host or port, update the development proxy
+to match and restart the frontend server.
+
+The Uvicorn command above uses explicit host and port arguments.
+The `DEVFABRIC_API_HOST` and `DEVFABRIC_API_PORT` settings apply
+when starting the backend directly with `python app.py`.
+
+Keep optional provider credentials in the backend `.env` file.
+For direct cross-origin browser requests, ensure `CORS_ORIGINS`
+allows the requesting frontend origin.
+
+#### Verify the connection
+
+With both services running, check the API directly and through
+the frontend development proxy:
+
+```bash
+curl -fsS http://127.0.0.1:8000/api/health
+curl -fsS -H 'Accept: application/json' http://localhost:3000/api/health
+```
+
+Both requests should return the backend health response as JSON.
+
+Press **Ctrl+C** in each terminal to stop its service independently.
+
 ## API endpoints
 
 | Method | Endpoint | Purpose |
@@ -150,10 +214,33 @@ Open `http://localhost:3000` to use DevFabric. The API runs at `http://127.0.0.1
 | `GET` | `/api/health` | Health and version information |
 | `GET` | `/api/ai/capabilities` | Supported languages, operations, and test frameworks |
 | `POST` | `/api/ai/explain` | Explain code and return quality suggestions |
+| `POST` | `/api/ai/explain/stream` | Stream explanation text as server-sent events |
 | `POST` | `/api/ai/debug` | Report selected potential issues |
 | `POST` | `/api/ai/generate-tests` | Generate test snippets |
+| `POST` | `/api/ai/analyze-project` | Analyze related files together, attributing findings per file |
 
 The API accepts Python, JavaScript, and TypeScript code. See `/docs` for request and response schemas.
+
+Enable **Stream explanations** in the dashboard to receive provider output progressively. The streaming endpoint accepts the same request as `/api/ai/explain` and emits `delta` events with a `text` field, followed by a `result` event containing the full JSON response. Closing the request cancels the provider connection. If the provider is unavailable or its stream ends early, the final result replaces any partial text with the local analysis. The regular JSON endpoint remains available.
+
+### Configurable local analysis rules
+
+`/api/ai/explain` and `/api/ai/debug` accept an optional `disabled_rules` list of rule identifiers to opt out of specific local analyzer checks while keeping all rules enabled by default. Passing an unknown rule identifier returns a `422` validation error.
+
+Supported rule identifiers:
+- `bare-except`: Bare `except:` clauses in Python
+- `silent-except`: `except` blocks that silently ignore errors with `pass`
+- `mutable-default`: Mutable default arguments (`list`, `dict`, `set`) in Python functions
+- `eval-exec`: `eval()` and `exec()` calls
+- `print-call`: `print()` calls in Python when `logging` is not used
+- `none-comparison`: `== None` and `!= None` comparisons in Python
+- `loose-equality`: Loose equality (`==`) in JavaScript/TypeScript
+- `console-log`: `console.log()` calls in JavaScript/TypeScript
+- `missing-type-hints`: Missing type hints in Python functions
+- `missing-docstrings`: Missing docstrings in Python functions and classes
+- `long-function`: Python functions longer than 30 lines
+- `missing-error-handling`: Missing `try`/`except` or `try`/`catch` error handling
+- `var-declaration`: Use of `var` instead of `const` or `let` in JavaScript/TypeScript
 
 ### Try the API with curl
 
@@ -184,7 +271,66 @@ curl -X POST http://127.0.0.1:8000/api/ai/debug -H "Content-Type: application/js
 curl -X POST http://127.0.0.1:8000/api/ai/generate-tests -H "Content-Type: application/json" -d '{"code":"def add(a, b): return a + b","language":"python","framework":"pytest"}'
 ~~~
 
+**Analyze a project**
+
+~~~bash
+curl -X POST http://127.0.0.1:8000/api/ai/analyze-project -H "Content-Type: application/json" -d '{"files":[{"path":"src/util.js","content":"export const value = 1;\n"},{"path":"src/main.js","content":"import { value } from \"./util.js\";\nconsole.log(value);\n"}]}'
+~~~
+
+Paths must be project-relative: absolute paths and `..` segments are rejected, and backslashes are normalized to `/`. Each request is limited to a bounded number of files and total size.
+
 Do not include API keys or other secrets in request payloads.
+
+## Test-generation response
+
+This request to `POST /api/ai/generate-tests`:
+
+```json
+{
+  "code": "def add(a, b):\n    return a + b\n",
+  "language": "python",
+  "framework": "pytest"
+}
+```
+
+returns the following from the local analyzer (no LLM provider configured):
+
+```json
+{
+  "tests": [
+    "def test_add_happy_path():\n    # Arrange\n    # TODO: Replace placeholder inputs (a=None, b=None)\n    # Act\n    # result = add(a, b)\n    # Assert\n    assert True  # TODO: assert expected result\n\ndef test_add_edge_case():\n    # TODO: Verify behavior on empty, boundary, or invalid inputs\n    assert True"
+  ],
+  "count": 1,
+  "language": "python",
+  "framework": "pytest",
+  "metadata": {
+    "provider": "local-analyzer",
+    "code_length": 32
+  }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `tests` | List of text snippets. |
+| `count` | Length of `tests`, not the number of test functions or cases. Above, one snippet holds two test functions. |
+| `language` | The requested language in lowercase: `python` (default), `javascript` or `typescript`. Other values get a `422` error. |
+| `framework` | The framework in lowercase. Python accepts `pytest` (default) and `unittest`; JavaScript and TypeScript accept `jest` (default), `vitest` and `mocha`. Other values get a `422` error. The choice does not change the local template: Python ones are always pytest-style, and JavaScript and TypeScript ones use Jest-style `describe`/`it`. |
+| `metadata.provider` | `local-analyzer` or `openai-compatible`. |
+| `metadata.model` | Configured model name. Present only with `openai-compatible`. |
+| `metadata.provider_error` | Error text from a failed provider call. Present only when the request fell back to `local-analyzer`. |
+| `metadata.code_length` | Number of characters in the submitted code. |
+
+How many snippets you get depends on who generated them:
+
+- **Local, Python:** one per top-level function or class. Methods do not get their own snippets.
+- **Local, JavaScript and TypeScript:** one per `function name` or `const name = (...)` match outside classes, plus one per public class method, up to six in total.
+- **Local, nothing to generate:** if no match is found or Python code has a syntax error, `tests` holds an explanatory comment and `count` is `1`.
+- **LLM provider:** the whole reply is a single string, so `count` is `1` even if it contains several tests.
+
+### Review snippets before running them
+
+Locally generated snippets are templates, not guaranteed runnable tests. The example above does not import `add`, its call is commented out, and `assert True` passes without checking anything. Add imports, real inputs, the call and meaningful assertions. Templates for `async` functions also need async test support such as `pytest-asyncio`. Review LLM output too before running it.
 
 ## Optional backend environment variables
 
@@ -192,6 +338,7 @@ Do not include API keys or other secrets in request payloads.
 | --- | --- | --- |
 | `DEVFABRIC_API_HOST` | `127.0.0.1` | Host for direct backend startup |
 | `DEVFABRIC_API_PORT` | `8000` | Port for direct backend startup |
+| `DEVFABRIC_MAX_CODE_LENGTH` | `50000` | Maximum source characters accepted by explain, debug and generate-tests (inclusive). Set a positive decimal integer and restart the API. Invalid values stop startup. |
 | `DEVFABRIC_DEBUG` | `False` | Enables reload in the direct-run configuration |
 | `CORS_ORIGINS` | `*` | Comma-separated allowed browser origins |
 | `OPENAI_API_KEY` | *(unset)* | Optional key for an OpenAI-compatible provider |
@@ -202,6 +349,32 @@ Do not include API keys or other secrets in request payloads.
 Do not commit `.env` files or credentials.
 
 ## Important notes
+    ## Provider failure categories
+
+If a configured provider fails, `/api/ai/explain` and `/api/ai/generate-tests` still return `200` with the local analyzer's result. `metadata.provider` is `local-analyzer`, and two extra fields describe the failure (`/api/ai/explain/stream` sends them in its final `result` event):
+
+```json
+{
+  "provider": "local-analyzer",
+  "provider_error": "Provider rejected the credentials. (HTTP 401)",
+  "provider_error_category": "authentication"
+}
+```
+
+Branch on `provider_error_category`. `provider_error` is a human-readable message whose wording may change; it never includes raw exception text, headers, URLs, or provider response bodies.
+
+| Category | Meaning |
+| --- | --- |
+| `timeout` | The request exceeded the time limit |
+| `authentication` | The provider answered `401` or `403` |
+| `rate_limit` | The provider answered `429` |
+| `http_error` | Any other non-success HTTP status |
+| `connection` | Network, DNS, TLS, proxy, or protocol failure |
+| `configuration` | The base URL or API key cannot be used to build a request |
+| `invalid_response` | The response was not valid JSON, had an unexpected shape, or had empty content |
+| `unknown` | Any other failure while calling the provider |
+
+Neither field is present when the provider succeeds or no `OPENAI_API_KEY` is set. `/api/ai/debug` always uses the local analyzer.
 
 - Locally generated analysis is heuristic and may miss issues or produce suggestions that do not fit your code.
 - Generated tests are starting points and should be checked and run before use.
@@ -221,6 +394,7 @@ The frontend publishes `sitemap.xml` and `robots.txt` at the site root. The site
 ├── api/                      # API entry point
 ├── app.py                    # FastAPI application and analysis logic
 ├── backend/
+│   ├── js_parser.py          # Dependency-free JavaScript/TypeScript lexer and scanner
 │   └── tests/                # Backend tests
 ├── frontend/                 # React web application
 ├── devfabric-cli/            # Rust CLI scaffold
@@ -234,6 +408,12 @@ The frontend publishes `sitemap.xml` and `robots.txt` at the site root. The site
 ├── SECURITY.md
 └── vercel.json
 ```
+
+### HTTP protocol support
+
+Vercel serves deployments over HTTPS and negotiates HTTP/2 automatically, so DevFabric needs no protocol settings. Vercel's [CDN security documentation](https://vercel.com/docs/cdn-security) does not list HTTP/3 as a supported protocol.
+
+To verify, open the deployment in a browser, open DevTools → **Network**, enable the **Protocol** column and reload. The site's requests should show `h2`.
 
 ## Maintainer and community
 

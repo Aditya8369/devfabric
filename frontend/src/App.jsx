@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import './App.css';
+import ResultsComparison from './ResultsComparison';
 
 const SAMPLE_SNIPPETS = {
   python: `def fetch_user_scores(users=[]):
@@ -61,6 +62,7 @@ function App() {
   const [operation, setOperation] = useState('explain');
   const [context, setContext] = useState('');
   const [response, setResponse] = useState(null);
+  const [analyzedCode, setAnalyzedCode] = useState('');
   const [resultType, setResultType] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -125,6 +127,7 @@ function App() {
       }
 
       setResultType(operation);
+      setAnalyzedCode(code);
       setResponse(data);
     } catch (err) {
       setError(
@@ -269,6 +272,7 @@ function App() {
             {resultType === 'explain' && (
               <>
                 <pre className="output-block">{response.analysis}</pre>
+                <ResultsComparison before={analyzedCode} after={response.revised_code} />
                 {Array.isArray(response.suggestions) && response.suggestions.length > 0 && (
                   <div className="suggestions">
                     <h3>Code Quality Suggestions</h3>

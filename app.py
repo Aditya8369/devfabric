@@ -64,6 +64,7 @@ class AIResponse(BaseModel):
     analysis: str = Field(..., description="Formatted analysis report")
     execution: str = Field("", description="Reserved for optional execution output")
     suggestions: list[str] = Field(default_factory=list, description="Actionable improvement suggestions")
+    revised_code: Optional[str] = Field(None, description="Optional complete suggested revision")
     metadata: dict[str, Any] = Field(default_factory=dict, description="Response metadata")
 
 
@@ -178,9 +179,18 @@ async def explain_code(query: CodeQuery):
         metadata["code_length"] = len(query.code)
         metadata["line_count"] = len(query.code.splitlines())
 
+        revised_code = None
+        if metadata.get("provider") == "openai-compatible" and len(query.code) <= 6000:
+            blocks = list(re.finditer(r"^```[^\n`]*\n(.*?)^\s*```[ \t]*$", analysis, re.MULTILINE | re.DOTALL))
+            if len(blocks) == 1 and blocks[0].group(1).strip():
+                block = blocks[0]
+                revised_code = block.group(1).rstrip("\n")
+                analysis = (analysis[:block.start()] + analysis[block.end():]).strip()
+
         return AIResponse(
             analysis=analysis,
             suggestions=suggestions,
+            revised_code=revised_code,
             metadata=metadata,
         )
     except HTTPException:
@@ -461,7 +471,9 @@ def analyze_snippet(
         f"```{language}\n{code[:6000]}\n```\n\n"
         f"Query: {query or 'Explain this code'}\n"
         f"Context: {context or 'General code review'}\n\n"
-        "Include: 1) Clear summary, 2) Key components/logic, 3) Practical suggestions."
+        "Include: 1) Clear summary, 2) Key components/logic, 3) Practical suggestions. "
+        "If the complete source is provided and a revision is useful, include exactly one "
+        "fenced code block containing the complete revised source. Otherwise omit code blocks."
     )
 
     ai_result, provider_error = _call_llm_provider(prompt)

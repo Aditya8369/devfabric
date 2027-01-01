@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import './App.css';
+import HowItWorks from './HowItWorks';
 
 const SAMPLE_SNIPPETS = {
   python: `def fetch_user_scores(users=[]):
@@ -175,6 +176,7 @@ function App() {
       </header>
 
       <main className="container">
+        <HowItWorks />
         <section className="card" id="operations">
           <div className="card-header">
             <h2>1. Choose Operation</h2>

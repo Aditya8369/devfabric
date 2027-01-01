@@ -240,6 +240,25 @@ async def debug_code(query: CodeQuery):
 
 
 # --- AI Provider Boundary ---
+def _format_provider_error(exc: Exception) -> str:
+    """Return a concise, non-sensitive summary of a provider failure."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        status_code = exc.response.status_code
+        reason = exc.response.reason_phrase
+        return (
+            f"Provider returned HTTP {status_code} ({reason})."
+            if reason
+            else f"Provider returned HTTP {status_code}."
+        )
+    if isinstance(exc, httpx.TimeoutException):
+        return "Provider request timed out."
+    if isinstance(exc, httpx.RequestError):
+        return "Could not reach the configured provider."
+    if isinstance(exc, (KeyError, IndexError, TypeError, ValueError)):
+        return "Provider returned an unexpected response format."
+    return "Configured provider failed."
+
+
 def _call_llm_provider(prompt: str) -> tuple[Optional[str], Optional[str]]:
     """Call an optional OpenAI-compatible chat completions endpoint.
 
@@ -282,7 +301,7 @@ def _call_llm_provider(prompt: str) -> tuple[Optional[str], Optional[str]]:
         content = payload["choices"][0]["message"]["content"].strip()
         return content, None
     except Exception as exc:
-        return None, str(exc)
+        return None, _format_provider_error(exc)
 
 
 # --- Local Static Analyzers ---
@@ -479,11 +498,8 @@ def analyze_snippet(
 
     metadata: dict[str, Any] = {"provider": "local-analyzer"}
     if provider_error:
+        metadata["fallback"] = True
         metadata["provider_error"] = provider_error
-        analysis += (
-            "\n\n> Note: Configured LLM provider was unreachable; "
-            "fell back to the local static analyzer."
-        )
 
     return analysis, suggestions, metadata
 
@@ -564,6 +580,7 @@ def generate_test_cases(code: str, language: str, framework: str) -> tuple[list[
 
     metadata: dict[str, Any] = {"provider": "local-analyzer"}
     if provider_error:
+        metadata["fallback"] = True
         metadata["provider_error"] = provider_error
     return tests, metadata
 

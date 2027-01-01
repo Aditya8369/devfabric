@@ -24,6 +24,11 @@ class ResultsBoundary extends React.Component {
 }
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import './App.css';
+import {
+  buildMarkdownReport,
+  buildReportFilename,
+  downloadMarkdownFile,
+} from './reportExport';
 import { debounce } from './debounce';
 import { readEventStream } from './readEventStream';
 import {
@@ -123,10 +128,12 @@ function App() {
   const [context, setContext] = useState('');
   const [response, setResponse] = useState(null);
   const [resultType, setResultType] = useState(null);
+  const [resultSnapshot, setResultSnapshot] = useState(null);
   const [selectedFindingIndex, setSelectedFindingIndex] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [downloaded, setDownloaded] = useState(false);
   const [liveAnalysis, setLiveAnalysis] = useState(false);
   const [streaming, setStreaming] = useState(false);
   const [streamActive, setStreamActive] = useState(false);
@@ -200,6 +207,7 @@ function App() {
       setFramework(availableFrameworks[0].value);
     }
     setResponse(null);
+    setResultSnapshot(null);
     setSubmittedCode('');
     setSelectedFindingIndex(null);
     setError('');
@@ -210,7 +218,7 @@ function App() {
     setError('');
   };
 
-  const runAnalysis = useCallback(async ({ code, language, operation, context, framework }, controller = new AbortController()) => {
+  const runAnalysis = useCallback(async ({ code, language, operation, context, framework: targetFramework }, controller = new AbortController()) => {
     if (!code.trim()) {
       cancelInFlightRequest();
       setError('Please paste or load a code snippet before running DevFabric.');
@@ -223,17 +231,19 @@ function App() {
     setLoading(true);
     setError('');
     setResponse(null);
+    setResultSnapshot(null);
     setSelectedFindingIndex(null);
     sourceLineRefs.current = {};
     findingButtonRefs.current = [];
     setCopied(false);
+    setDownloaded(false);
 
     const payload =
       operation === 'generate-tests'
         ? {
             code,
             language,
-            framework,
+            framework: targetFramework,
           }
         : {
             code,
@@ -296,6 +306,7 @@ function App() {
       if (!controller.signal.aborted && activeRequest.current === controller) {
         setSubmittedCode(code);
         setResultType(operation);
+        setResultSnapshot({ code, context, language });
         setResponse(data);
       }
     } catch (err) {
@@ -408,6 +419,32 @@ function App() {
     }
   };
 
+  const handleDownloadMarkdown = () => {
+    if (!response) return;
+    const activeOpId = resultType || operation;
+    const activeOp = OPERATIONS.find((op) => op.id === activeOpId) || selectedOp;
+    const activeLang = response.language || resultSnapshot?.language || language;
+    const markdown = buildMarkdownReport({
+      operation: activeOpId,
+      operationLabel: activeOp.label,
+      language: activeLang,
+      providerLabel,
+      context: resultSnapshot?.context ?? context,
+      code: resultSnapshot?.code ?? code,
+      response,
+    });
+    const filename = buildReportFilename({
+      operation: activeOpId,
+      language: activeLang,
+    });
+    downloadMarkdownFile(filename, markdown);
+    setDownloaded(true);
+    setTimeout(() => setDownloaded(false), 2000);
+  };
+
+  const providerLabel =
+    response?.metadata?.provider === 'openai-compatible'
+      ? `LLM: ${response.metadata.model || 'OpenAI-compatible'}`
   const isOpenAIProvider = response?.metadata?.provider === 'openai-compatible';
   const fallbackDetail = !isOpenAIProvider
     ? formatFallbackDetail(response?.metadata?.provider_error)
@@ -626,6 +663,13 @@ function App() {
                 )}
                 <button type="button" className="btn-secondary" onClick={handleCopy}>
                   {copied ? 'Copied!' : 'Copy Output'}
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={handleDownloadMarkdown}
+                >
+                  {downloaded ? 'Downloaded!' : 'Download Markdown'}
                 </button>
               </div>
             </div>

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import './App.css';
+import ResultsComparison from './ResultsComparison';
 import KeyboardShortcuts, { ANALYZE_SHORTCUT, ShortcutBadge, ShortcutTooltip } from './KeyboardShortcuts';
 
 const SAMPLE_SNIPPETS = {
@@ -93,6 +94,7 @@ function App() {
   const [context, setContext] = useState('');
   const [localOnly, setLocalOnly] = useState(false);
   const [response, setResponse] = useState(null);
+  const [analyzedCode, setAnalyzedCode] = useState('');
   const [resultType, setResultType] = useState(null);
   const [resultSnapshot, setResultSnapshot] = useState(null);
   const [selectedFindingIndex, setSelectedFindingIndex] = useState(null);
@@ -293,6 +295,7 @@ function App() {
       }
 
       setResultType(operation);
+      setAnalyzedCode(code);
       setResponse(data);
       const timestamp = new Date().toISOString();
       const entry = {
@@ -693,6 +696,7 @@ function App() {
             {resultType === 'explain' && (
               <>
                 <pre className="output-block">{response.analysis}</pre>
+                <ResultsComparison before={analyzedCode} after={response.revised_code} />
                 {Array.isArray(response.suggestions) && response.suggestions.length > 0 && (
                   <div className="suggestions">
                     <h3>Code Quality Suggestions</h3>

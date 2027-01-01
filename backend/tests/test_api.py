@@ -7,8 +7,25 @@ import httpx
 from fastapi.testclient import TestClient
 
 from app import app
+from unittest.mock import patch
 
 client = TestClient(app)
+
+
+def test_explain_returns_complete_provider_revision():
+    report = "Summary of the change.\n\n```python\ndef f():\n    return 2\n```"
+    with patch("app._call_llm_provider", return_value=(report, None)):
+        response = client.post("/api/ai/explain", json={"code": "def f():\n    return 1"})
+    assert response.status_code == 200
+    assert response.json()["revised_code"] == "def f():\n    return 2"
+    assert "```" not in response.json()["analysis"]
+
+
+def test_local_explanation_has_no_invented_revision():
+    with patch("app._call_llm_provider", return_value=(None, None)):
+        response = client.post("/api/ai/explain", json={"code": "x = 1"})
+    assert response.status_code == 200
+    assert response.json()["revised_code"] is None
 
 
 def test_root_endpoint():

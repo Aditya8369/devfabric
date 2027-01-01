@@ -407,11 +407,175 @@ def _explain_python_locally(code: str, query: str, context: str) -> tuple[str, l
     return "\n".join(parts), suggestions
 
 
+def _strip_js_comments_and_strings(code: str) -> str:
+    """Replace JS/TS comments and string literal contents with spaces, preserving newlines."""
+    out: list[str] = []
+    i = 0
+    n = len(code)
+    while i < n:
+        ch = code[i]
+        if ch == "/" and i + 1 < n and code[i + 1] == "/":
+            i += 2
+            while i < n and code[i] != "\n":
+                i += 1
+        elif ch == "/" and i + 1 < n and code[i + 1] == "*":
+            i += 2
+            while i < n and not (code[i] == "*" and i + 1 < n and code[i + 1] == "/"):
+                if code[i] == "\n":
+                    out.append("\n")
+                i += 1
+            i += 2
+        elif ch in ("'", '"', "`"):
+            quote = ch
+            out.append(quote)
+            i += 1
+            while i < n:
+                cur = code[i]
+                if cur == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if cur == quote:
+                    out.append(quote)
+                    i += 1
+                    break
+                if cur == "\n":
+                    out.append("\n")
+                i += 1
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def _skip_balanced(code: str, idx: int, open_ch: str, close_ch: str) -> int:
+    """Advance past a balanced delimiter pair starting at ``idx``, or return -1."""
+    if idx >= len(code) or code[idx] != open_ch:
+        return -1
+    depth = 0
+    i = idx
+    n = len(code)
+    while i < n:
+        ch = code[i]
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return -1
+
+
+def _skip_ws(code: str, idx: int) -> int:
+    """Return index of next non-whitespace character."""
+    n = len(code)
+    while idx < n and code[idx].isspace():
+        idx += 1
+    return idx
+
+
+def _is_arrow_function_rhs(code: str, idx: int) -> bool:
+    """Return True if ``code[idx:]`` starts an arrow-function expression."""
+    n = len(code)
+    idx = _skip_ws(code, idx)
+
+    if code.startswith("async", idx) and (idx + 5 == n or not (code[idx + 5].isalnum() or code[idx + 5] in "_$")):
+        after_async = _skip_ws(code, idx + 5)
+        if not code.startswith("=>", after_async):
+            idx = after_async
+
+    if idx < n and code[idx] == "<":
+        idx = _skip_balanced(code, idx, "<", ">")
+        if idx == -1:
+            return False
+        idx = _skip_ws(code, idx)
+
+    if idx < n and code[idx] == "(":
+        idx = _skip_balanced(code, idx, "(", ")")
+        if idx == -1:
+            return False
+        idx = _skip_ws(code, idx)
+        if idx < n and code[idx] == ":":
+            idx += 1
+            depth = 0
+            while idx < n:
+                ch = code[idx]
+                if ch in "({[<":
+                    depth += 1
+                elif ch in ")}]>":
+                    if ch == ">" and idx > 0 and code[idx - 1] == "=":
+                        pass
+                    elif depth > 0:
+                        depth -= 1
+                elif depth == 0:
+                    if code.startswith("=>", idx):
+                        return True
+                    if ch in ";\n":
+                        return False
+                idx += 1
+            return False
+        return code.startswith("=>", idx)
+
+    ident_match = re.match(r"[A-Za-z_$][\w$]*", code[idx:])
+    if ident_match:
+        idx = _skip_ws(code, idx + ident_match.end())
+        return code.startswith("=>", idx)
+
+    return False
+
+
+def _discover_js_ts_functions(code: str) -> list[str]:
+    """Discover named function declarations and exported/named arrow functions in JS/TS."""
+    cleaned = _strip_js_comments_and_strings(code)
+    matches: list[tuple[int, str]] = []
+
+    for m in re.finditer(r"\bfunction\b\s*\*?\s*([A-Za-z_$][\w$]*)", cleaned):
+        matches.append((m.start(), m.group(1)))
+
+    decl_pattern = re.compile(
+        r"(?:^|[;\n{}])\s*(?:(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)|(?:module\.)?exports\.([A-Za-z_$][\w$]*))"
+    )
+    n = len(cleaned)
+    for m in decl_pattern.finditer(cleaned):
+        name = m.group(1) or m.group(2)
+        pos = _skip_ws(cleaned, m.end())
+        if pos < n and cleaned[pos] == ":":
+            pos += 1
+            depth = 0
+            while pos < n:
+                ch = cleaned[pos]
+                if ch in "({[<":
+                    depth += 1
+                elif ch in ")}]>":
+                    if ch == ">" and pos > 0 and cleaned[pos - 1] == "=":
+                        pass
+                    elif depth > 0:
+                        depth -= 1
+                elif depth == 0:
+                    if ch == "=" and not cleaned.startswith("=>", pos) and not cleaned.startswith("==", pos):
+                        break
+                    if ch in ";\n":
+                        pos = n
+                        break
+                pos += 1
+        if pos < n and cleaned[pos] == "=" and not cleaned.startswith("=>", pos) and not cleaned.startswith("==", pos):
+            if _is_arrow_function_rhs(cleaned, pos + 1):
+                matches.append((m.start(), name))
+
+    matches.sort(key=lambda item: item[0])
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for _, name in matches:
+        if name not in seen:
+            seen.add(name)
+            ordered.append(name)
+    return ordered
+
+
 def _explain_generic_locally(code: str, query: str, context: str, language: str) -> tuple[str, list[str]]:
     """Heuristic explanation for JavaScript, TypeScript, or other languages."""
     lines = code.splitlines()
-    funcs = re.findall(r"(?:function\s+(\w+)|const\s+(\w+)\s*=\s*(?:async\s*)?\()", code)
-    func_names = [f[0] or f[1] for f in funcs if f[0] or f[1]]
+    func_names = _discover_js_ts_functions(code)
     classes = re.findall(r"\bclass\s+(\w+)", code)
     imports = re.findall(r"^\s*import\s+.+", code, flags=re.MULTILINE)
 
@@ -540,8 +704,7 @@ def generate_test_cases(code: str, language: str, framework: str) -> tuple[list[
                 "# Fix the syntax error and regenerate tests."
             )
     else:
-        funcs = re.findall(r"(?:function\s+(\w+)|const\s+(\w+)\s*=\s*(?:async\s*)?\()", code)
-        names = [f[0] or f[1] for f in funcs if f[0] or f[1]]
+        names = _discover_js_ts_functions(code)
         for name in names[:6]:
             tests.append(
                 f"describe('{name}', () => {{\n"

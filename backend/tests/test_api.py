@@ -107,3 +107,67 @@ def test_debug_javascript_loose_equality():
     assert response.status_code == 200
     data = response.json()
     assert data["count"] >= 2
+
+
+def test_generate_tests_for_javascript_exported_arrow_functions():
+    code = """
+export const syncAdd = (a, b) => a + b;
+export const asyncFetch = async (id) => await getItem(id);
+export let doubleValue = x => x * 2;
+exports.cjsSync = (x) => x + 1;
+module.exports.cjsAsync = async id => await load(id);
+export function declaredFn(name) { return name; }
+"""
+    response = client.post(
+        "/api/ai/generate-tests",
+        json={"code": code, "language": "javascript", "framework": "jest"},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    joined = "\n".join(data["tests"])
+    assert data["count"] == 6
+    for target in ("syncAdd", "asyncFetch", "doubleValue", "cjsSync", "cjsAsync", "declaredFn"):
+        assert f"describe('{target}'" in joined
+
+
+def test_generate_tests_for_typescript_exported_arrow_functions():
+    code = """
+export const formatPrice = (amount: number, currency = 'USD'): string => `${currency} ${amount}`;
+export const fetchUser = async <T>(id: string): Promise<T> => {
+    return await client.get<T>(id);
+};
+export const typedFn: (x: number) => number = (x) => x * 3;
+"""
+    response = client.post(
+        "/api/ai/generate-tests",
+        json={"code": code, "language": "typescript", "framework": "vitest"},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    joined = "\n".join(data["tests"])
+    assert data["count"] == 3
+    for target in ("formatPrice", "fetchUser", "typedFn"):
+        assert f"describe('{target}'" in joined
+
+
+def test_generate_tests_ignores_unrelated_js_identifiers():
+    code = """
+// export const commentedOut = () => 1;
+const fakeInString = "export const fakeFn = () => 2;";
+const total = (1 + 2) * 3;
+const doubled = items.map(x => x * 2);
+export const CONFIG = { timeout: 1000 };
+export const { a, b } = CONFIG;
+export { total };
+export const validTarget = (x) => x + 1;
+"""
+    response = client.post(
+        "/api/ai/generate-tests",
+        json={"code": code, "language": "javascript", "framework": "jest"},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["count"] == 1
+    assert "describe('validTarget'" in data["tests"][0]
+    for non_target in ("commentedOut", "fakeInString", "fakeFn", "total", "doubled", "CONFIG", "items", "x"):
+        assert f"describe('{non_target}'" not in data["tests"][0]

@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import React, { useEffect, useState } from 'react';
 import React, { useEffect, useRef, useState } from 'react';
 import './App.css';
+import PullToRefresh from './components/PullToRefresh';
 import MobileNavigation from './MobileNavigation';
 import './SkipLink.css';
 import { createResponseCache, responseCacheKey } from './responseCache';
@@ -128,6 +129,7 @@ function App() {
   const [selectedFindingIndex, setSelectedFindingIndex] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [copied, setCopied] = useState(false);
   const sampleRequest = useRef(0);
   const [useBackgroundJob, setUseBackgroundJob] = useState(false);
@@ -371,6 +373,7 @@ function App() {
     resetCopied();
   };
 
+  const handleAnalyze = async ({ preserveResponse = false } = {}) => {
   const handleAnalyze = async () => {
     setExampleId('');
     const availableFrameworks = TEST_FRAMEWORKS[nextLang] || TEST_FRAMEWORKS.python;
@@ -418,6 +421,13 @@ function App() {
       return;
     }
 
+    if (preserveResponse) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+      setResponse(null);
+    }
+    setError('');
     stopPolling();
     setLoading(true);
     setError('');
@@ -607,6 +617,11 @@ function App() {
         err.message ||
           'Unable to reach the DevFabric API. Make sure the backend server is running.'
       );
+    } finally {
+      if (preserveResponse) {
+        setRefreshing(false);
+      } else {
+        setLoading(false);
       setLoading(false);
     } finally {
       if (activeRequest.current === controller) {
@@ -999,11 +1014,14 @@ function App() {
             </label>
             <button
               type="button"
+              className="btn-primary"
+              onClick={() => handleAnalyze()}
+              disabled={loading || refreshing}
               className="btn-primary transition-interactive hover-press"
               onClick={handleAnalyze}
               disabled={loading}
             >
-              {loading ? 'Analyzing...' : `Run ${selectedOp.label}`}
+              {loading ? 'Analyzing...' : refreshing ? 'Refreshing...' : `Run ${selectedOp.label}`}
             </button>
             <ShortcutTooltip id="analyze-shortcut-tip" text={`Run with ${ANALYZE_SHORTCUT}`}>
               <button
@@ -1059,6 +1077,77 @@ function App() {
         </span>
 
         {response && (
+          <section className="card response" aria-live="polite">
+            <PullToRefresh
+              onRefresh={() => handleAnalyze({ preserveResponse: true })}
+              refreshing={refreshing}
+              disabled={loading}
+            >
+              <div className="card-header">
+                <div className="response-title">
+                  <h2>Result</h2>
+                  <span className="provider-badge">{providerLabel}</span>
+                </div>
+                <button type="button" className="btn-secondary" onClick={handleCopy}>
+                  {copied ? 'Copied!' : 'Copy Output'}
+                </button>
+              </div>
+
+              {resultType === 'explain' && (
+                <>
+                  <pre className="output-block">{response.analysis}</pre>
+                  {Array.isArray(response.suggestions) && response.suggestions.length > 0 && (
+                    <div className="suggestions">
+                      <h3>Code Quality Suggestions</h3>
+                      <ul>
+                        {response.suggestions.map((suggestion, index) => (
+                          <li key={index}>{suggestion}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {resultType === 'generate-tests' && (
+                <>
+                  <p className="result-meta">
+                    Generated <strong>{response.count}</strong> {response.framework} test block(s)
+                    for {response.language}.
+                  </p>
+                  {(response.tests || []).map((testCode, index) => (
+                    <pre className="output-block" key={index}>
+                      {testCode}
+                    </pre>
+                  ))}
+                </>
+              )}
+
+              {resultType === 'debug' && (
+                <>
+                  {response.count === 0 ? (
+                    <div className="alert-success">
+                      No obvious static bugs or anti-patterns detected.
+                    </div>
+                  ) : (
+                    <div className="issue-list">
+                      {(response.details || []).map((item, index) => (
+                        <div className={`issue-item severity-${item.severity}`} key={index}>
+                          <div className="issue-meta">
+                            <span className="severity-pill">{item.severity.toUpperCase()}</span>
+                            {item.line && <span className="line-pill">Line {item.line}</span>}
+                          </div>
+                          <p className="issue-message">{item.message}</p>
+                          {item.suggestion && (
+                            <p className="issue-suggestion">Fix: {item.suggestion}</p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+            </PullToRefresh>
           <section className="card response" aria-labelledby="result-heading">
             <div className="card-header">
               <div className="response-title">

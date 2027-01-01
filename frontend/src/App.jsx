@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import './App.css';
+import HowItWorks from './HowItWorks';
 import TryItNow from './TryItNow';
 import QuickStart from './QuickStart';
 import ResultsComparison from './ResultsComparison';
@@ -488,6 +489,8 @@ function App() {
         storageWarning={storageWarning}
       />
       <main className="container">
+        <HowItWorks />
+        <section className="card" id="operations">
         <section className="card" id="operations" tabIndex={-1} aria-label="Choose operation">
         <section className="card shadow-md" id="operations">
           <div className="card-header">

@@ -5,7 +5,7 @@
       "root": "frontend/"
     },
     "backend": {
-      "root": "backend/",
+      "root": "./",
       "entrypoint": "app:app"
     }
   },

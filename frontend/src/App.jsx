@@ -93,15 +93,26 @@ function App() {
 
   const selectedOp = OPERATIONS.find((op) => op.id === operation) || OPERATIONS[0];
 
+  const cancelInFlightRequest = useCallback(() => {
+    pendingLive.current?.cancel();
+    if (activeRequest.current) {
+      activeRequest.current.abort();
+      activeRequest.current = null;
+    }
+    setLoading(false);
+    setStreamActive(false);
+    setError('');
+  }, []);
+
   const handleLanguageChange = (e) => {
     const nextLang = e.target.value;
+    cancelInFlightRequest();
     setLanguage(nextLang);
     const availableFrameworks = TEST_FRAMEWORKS[nextLang] || TEST_FRAMEWORKS.python;
     if (!availableFrameworks.some((fw) => fw.value === framework)) {
       setFramework(availableFrameworks[0].value);
     }
     setResponse(null);
-    setError('');
   };
 
   const handleLoadSample = () => {
@@ -111,13 +122,14 @@ function App() {
 
   const runAnalysis = useCallback(async ({ code, language, operation, context, framework }, controller = new AbortController()) => {
     if (!code.trim()) {
+      cancelInFlightRequest();
       setError('Please paste or load a code snippet before running DevFabric.');
       return;
     }
 
     activeRequest.current?.abort();
     activeRequest.current = controller;
-    const selectedOp = OPERATIONS.find(op => op.id === operation) || OPERATIONS[0];
+    const opConfig = OPERATIONS.find((op) => op.id === operation) || OPERATIONS[0];
     setLoading(true);
     setError('');
     setResponse(null);
@@ -140,12 +152,16 @@ function App() {
     try {
       const useStream = streaming && operation === 'explain';
       setStreamActive(useStream);
-      const res = await fetch(useStream ? '/api/ai/explain/stream' : selectedOp.endpoint, {
+      const res = await fetch(useStream ? '/api/ai/explain/stream' : opConfig.endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
         signal: controller.signal,
       });
+
+      if (controller.signal.aborted || activeRequest.current !== controller) {
+        return;
+      }
 
       if (res.ok && useStream) {
         let complete = false;
@@ -162,10 +178,17 @@ function App() {
             setResponse(data);
           }
         });
+        if (controller.signal.aborted || activeRequest.current !== controller) {
+          return;
+        }
         if (!complete) throw new Error('Analysis stream ended before completion.');
         return;
       }
       const data = await res.json().catch(() => ({}));
+
+      if (controller.signal.aborted || activeRequest.current !== controller) {
+        return;
+      }
 
       if (!res.ok) {
         const detail =
@@ -182,13 +205,18 @@ function App() {
         setResponse(data);
       }
     } catch (err) {
-      if (!controller.signal.aborted && activeRequest.current === controller) {
-        if (streaming && operation === 'explain') setResponse(null);
-        setError(
-          err.message ||
-            'Unable to reach the DevFabric API. Make sure the backend server is running.'
-        );
+      if (
+        err?.name === 'AbortError' ||
+        controller.signal.aborted ||
+        activeRequest.current !== controller
+      ) {
+        return;
       }
+      if (streaming && operation === 'explain') setResponse(null);
+      setError(
+        err.message ||
+          'Unable to reach the DevFabric API. Make sure the backend server is running.'
+      );
     } finally {
       if (activeRequest.current === controller) {
         activeRequest.current = null;
@@ -196,7 +224,7 @@ function App() {
         setStreamActive(false);
       }
     }
-  }, [streaming]);
+  }, [cancelInFlightRequest, streaming]);
 
   useEffect(() => {
     if (!liveAnalysis || !code.trim()) return undefined;
@@ -387,21 +415,28 @@ function App() {
           )}
 
           <div className="action-row">
+            {loading && (
+              <>
+                <span className="loading-status btn-loading" role="status">
+                  <span className="spinner" aria-hidden="true" />
+                  <span>Analyzing...</span>
+                </span>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={cancelInFlightRequest}
+                >
+                  Cancel
+                </button>
+              </>
+            )}
             <button
               type="button"
               className="btn-primary"
               onClick={handleAnalyze}
-              disabled={loading}
               aria-busy={loading}
             >
-              {loading ? (
-                <span className="btn-loading">
-                  <span className="spinner" aria-hidden="true" />
-                  <span>Analyzing...</span>
-                </span>
-              ) : (
-                `Run ${selectedOp.label}`
-              )}
+              {`Run ${selectedOp.label}`}
             </button>
           </div>
         </section>

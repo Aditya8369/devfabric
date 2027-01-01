@@ -912,8 +912,10 @@ def _build_js_ts_test_stub(
     is_async: bool = False,
     class_name: Optional[str] = None,
     is_static: bool = False,
+    framework: str = "jest",
+    include_import: bool = True,
 ) -> str:
-    """Build a Jest/Vitest-style ``describe`` stub for a JS/TS function or class method."""
+    """Build a framework-appropriate ``describe`` stub for a JS/TS function or class method."""
     fn_prefix = "async () => {" if is_async else "() => {"
     await_kw = "await " if is_async else ""
     if class_name:
@@ -926,18 +928,116 @@ def _build_js_ts_test_stub(
         label = name
         call_hint = f"call {await_kw}{name}(...)"
 
+    if framework == "mocha":
+        header = "import assert from 'node:assert/strict';\n\n" if include_import else ""
+        assertion = "assert.ok(true);"
+    else:
+        header = ""
+        assertion = "expect(true).toBe(true);"
+
     return (
+        f"{header}"
         f"describe('{label}', () => {{\n"
         f"  it('handles expected input', {fn_prefix}\n"
         f"    // TODO: {call_hint} and assert output\n"
-        f"    expect(true).toBe(true);\n"
+        f"    {assertion}\n"
         f"  }});\n\n"
         f"  it('handles edge cases', {fn_prefix}\n"
         f"    // TODO: test empty, null, or invalid inputs\n"
-        f"    expect(true).toBe(true);\n"
+        f"    {assertion}\n"
         f"  }});\n"
         f"}});"
     )
+
+
+def _to_pascal_case(name: str) -> str:
+    """Convert an identifier into PascalCase while preserving internal camelCase."""
+    parts = [part[0].upper() + part[1:] for part in name.split("_") if part]
+    return "".join(parts) or "Target"
+
+
+def _unique_unittest_class_name(raw_name: str, used_names: set[str]) -> str:
+    """Return a unique ``Test*`` class name for a Python unittest stub."""
+    base = f"Test{_to_pascal_case(raw_name)}"
+    candidate = base
+    suffix = 2
+    while candidate in used_names:
+        candidate = f"{base}_{suffix}"
+        suffix += 1
+    used_names.add(candidate)
+    return candidate
+
+
+def _build_python_test_stub(
+    node: ast.AST,
+    framework: str,
+    used_class_names: Optional[set[str]] = None,
+) -> Optional[str]:
+    """Build a pytest or unittest stub for a top-level Python function or class."""
+    if used_class_names is None:
+        used_class_names = set()
+
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        args = [a.arg for a in node.args.args if a.arg != "self"]
+        arg_setup = ", ".join(f"{a}=None" for a in args)
+        call_args = ", ".join(args)
+        is_async = isinstance(node, ast.AsyncFunctionDef)
+        prefix = "async def" if is_async else "def"
+        await_kw = "await " if is_async else ""
+
+        if framework == "unittest":
+            base_cls = "unittest.IsolatedAsyncioTestCase" if is_async else "unittest.TestCase"
+            cls_name = _unique_unittest_class_name(node.name, used_class_names)
+            return (
+                f"import unittest\n\n\n"
+                f"class {cls_name}({base_cls}):\n"
+                f"    {prefix} test_{node.name}_happy_path(self):\n"
+                f"        # Arrange\n"
+                f"        # TODO: Replace placeholder inputs ({arg_setup or 'no args'})\n"
+                f"        # Act\n"
+                f"        # result = {await_kw}{node.name}({call_args})\n"
+                f"        # Assert\n"
+                f"        self.assertTrue(True)  # TODO: assert expected result\n\n"
+                f"    {prefix} test_{node.name}_edge_case(self):\n"
+                f"        # TODO: Verify behavior on empty, boundary, or invalid inputs\n"
+                f"        self.assertTrue(True)"
+            )
+
+        return (
+            f"def test_{node.name}_happy_path():\n"
+            f"    # Arrange\n"
+            f"    # TODO: Replace placeholder inputs ({arg_setup or 'no args'})\n"
+            f"    # Act\n"
+            f"    # result = {await_kw}{node.name}({call_args})\n"
+            f"    # Assert\n"
+            f"    assert True  # TODO: assert expected result\n\n"
+            f"{prefix} test_{node.name}_edge_case():\n"
+            f"    # TODO: Verify behavior on empty, boundary, or invalid inputs\n"
+            f"    assert True"
+        )
+
+    if isinstance(node, ast.ClassDef):
+        if framework == "unittest":
+            cls_name = _unique_unittest_class_name(node.name, used_class_names)
+            return (
+                f"import unittest\n\n\n"
+                f"class {cls_name}(unittest.TestCase):\n"
+                f"    def test_{node.name.lower()}_initialization(self):\n"
+                f"        # TODO: Pass required constructor arguments\n"
+                f"        # instance = {node.name}()\n"
+                f"        # self.assertIsNotNone(instance)\n"
+                f"        self.assertTrue(True)"
+            )
+
+        return (
+            f"def test_{node.name.lower()}_initialization():\n"
+            f"    # TODO: Pass required constructor arguments\n"
+            f"    # instance = {node.name}()\n"
+            f"    # assert instance is not None\n"
+            f"    assert True"
+        )
+
+    return None
 
 
 def generate_test_cases(code: str, language: str, framework: str) -> tuple[list[str], dict[str, Any]]:
@@ -958,34 +1058,11 @@ def generate_test_cases(code: str, language: str, framework: str) -> tuple[list[
     if language == "python":
         try:
             tree = ast.parse(code)
+            used_class_names: set[str] = set()
             for node in tree.body:
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    args = [a.arg for a in node.args.args if a.arg != "self"]
-                    arg_setup = ", ".join(f"{a}=None" for a in args)
-                    call_args = ", ".join(args)
-                    is_async = isinstance(node, ast.AsyncFunctionDef)
-                    prefix = "async def" if is_async else "def"
-                    await_kw = "await " if is_async else ""
-                    tests.append(
-                        f"def test_{node.name}_happy_path():\n"
-                        f"    # Arrange\n"
-                        f"    # TODO: Replace placeholder inputs ({arg_setup or 'no args'})\n"
-                        f"    # Act\n"
-                        f"    # result = {await_kw}{node.name}({call_args})\n"
-                        f"    # Assert\n"
-                        f"    assert True  # TODO: assert expected result\n\n"
-                        f"{prefix} test_{node.name}_edge_case():\n"
-                        f"    # TODO: Verify behavior on empty, boundary, or invalid inputs\n"
-                        f"    assert True"
-                    )
-                elif isinstance(node, ast.ClassDef):
-                    tests.append(
-                        f"def test_{node.name.lower()}_initialization():\n"
-                        f"    # TODO: Pass required constructor arguments\n"
-                        f"    # instance = {node.name}()\n"
-                        f"    # assert instance is not None\n"
-                        f"    assert True"
-                    )
+                stub = _build_python_test_stub(node, framework, used_class_names)
+                if stub:
+                    tests.append(stub)
         except SyntaxError as exc:
             tests.append(
                 f"# Cannot parse Python code due to syntax error on line {exc.lineno}: {exc.msg}\n"
@@ -1010,13 +1087,15 @@ def generate_test_cases(code: str, language: str, framework: str) -> tuple[list[
 
         targets.extend(class_methods)
 
-        for target in targets[:6]:
+        for idx, target in enumerate(targets[:6]):
             tests.append(
                 _build_js_ts_test_stub(
                     name=target["name"],
                     is_async=target.get("is_async", False),
                     class_name=target.get("class_name"),
                     is_static=target.get("is_static", False),
+                    framework=framework,
+                    include_import=(idx == 0),
                 )
             )
 

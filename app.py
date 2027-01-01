@@ -13,7 +13,9 @@ import json
 import os
 import posixpath
 import re
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from enum import Enum
 from typing import Any, Optional
 
 import httpx
@@ -529,6 +531,70 @@ async def analyze_project_endpoint(request: ProjectAnalysisRequest):
 
 
 # --- AI Provider Boundary ---
+# --- AI Provider Boundary ---
+class ProviderErrorCategory(str, Enum):
+    """Stable failure categories reported in ``metadata.provider_error_category``."""
+
+    TIMEOUT = "timeout"
+    AUTHENTICATION = "authentication"
+    RATE_LIMIT = "rate_limit"
+    HTTP_ERROR = "http_error"
+    CONNECTION = "connection"
+    CONFIGURATION = "configuration"
+    INVALID_RESPONSE = "invalid_response"
+    UNKNOWN = "unknown"
+
+
+# Fixed text only: exception strings can contain request headers or URLs with secrets.
+_PROVIDER_ERROR_MESSAGES: dict[ProviderErrorCategory, str] = {
+    ProviderErrorCategory.TIMEOUT: "Provider request timed out.",
+    ProviderErrorCategory.AUTHENTICATION: "Provider rejected the credentials.",
+    ProviderErrorCategory.RATE_LIMIT: "Provider rate limit exceeded.",
+    ProviderErrorCategory.HTTP_ERROR: "Provider returned an unsuccessful response.",
+    ProviderErrorCategory.CONNECTION: "Could not communicate with the provider.",
+    ProviderErrorCategory.CONFIGURATION: "Provider settings are invalid.",
+    ProviderErrorCategory.INVALID_RESPONSE: "Provider returned an invalid response.",
+    ProviderErrorCategory.UNKNOWN: "Provider request failed.",
+}
+
+
+@dataclass(frozen=True)
+class ProviderError:
+    """A provider failure that is safe to expose to API clients."""
+
+    category: ProviderErrorCategory
+    status_code: Optional[int] = None
+
+    def as_metadata(self) -> dict[str, str]:
+        message = _PROVIDER_ERROR_MESSAGES[self.category]
+        if self.status_code is not None:
+            message = f"{message} (HTTP {self.status_code})"
+        return {"provider_error": message, "provider_error_category": self.category.value}
+
+
+def _classify_request_error(exc: Exception) -> ProviderError:
+    """Map an exception raised while sending the provider request."""
+    if isinstance(exc, httpx.TimeoutException):
+        return ProviderError(ProviderErrorCategory.TIMEOUT)
+    if isinstance(exc, httpx.HTTPStatusError):
+        status_code = exc.response.status_code
+        if status_code in (401, 403):
+            category = ProviderErrorCategory.AUTHENTICATION
+        elif status_code == 429:
+            category = ProviderErrorCategory.RATE_LIMIT
+        else:
+            category = ProviderErrorCategory.HTTP_ERROR
+        return ProviderError(category, status_code)
+    # UnicodeError: a non-ASCII API key cannot be encoded into a header.
+    if isinstance(exc, (httpx.InvalidURL, httpx.UnsupportedProtocol, httpx.LocalProtocolError, UnicodeError)):
+        return ProviderError(ProviderErrorCategory.CONFIGURATION)
+    if isinstance(exc, httpx.DecodingError):
+        return ProviderError(ProviderErrorCategory.INVALID_RESPONSE)
+    if isinstance(exc, httpx.RequestError):
+        return ProviderError(ProviderErrorCategory.CONNECTION)
+    return ProviderError(ProviderErrorCategory.UNKNOWN)
+
+
 def _explanation_prompt(code: str, query: str, context: str, language: str) -> str:
     return (
         f"You are a senior {language} developer. Analyze this code snippet.\n\n"
@@ -550,7 +616,7 @@ async def stream_explanation(query: CodeQuery):
         key = os.getenv("OPENAI_API_KEY", "").strip()
         model = os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip()
         content = ""
-        failed = False
+        failure: Optional[ProviderError] = None
         if key:
             try:
                 async with httpx.AsyncClient(timeout=20.0) as client:
@@ -586,11 +652,13 @@ async def stream_explanation(query: CodeQuery):
                                     content += delta
                                     yield _stream_event("delta", {"text": delta})
                         if not finished or not content.strip():
-                            failed = True
-            except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
-                failed = True
+                            failure = ProviderError(ProviderErrorCategory.INVALID_RESPONSE)
+            except (json.JSONDecodeError, LookupError, TypeError, AttributeError, RecursionError):
+                failure = ProviderError(ProviderErrorCategory.INVALID_RESPONSE)
+            except Exception as exc:
+                failure = _classify_request_error(exc)
 
-        if key and not failed:
+        if key and failure is None:
             analysis = content.strip()
             suggestions = ["Review AI suggestions before applying them to production code."]
             metadata = {"provider": "openai-compatible", "model": model}
@@ -600,8 +668,8 @@ async def stream_explanation(query: CodeQuery):
             else:
                 analysis, suggestions = _explain_generic_locally(query.code, query.query, query.context, query.language)
             metadata = {"provider": "local-analyzer"}
-            if failed:
-                metadata["provider_error"] = "Provider stream failed."
+            if failure:
+                metadata.update(failure.as_metadata())
                 analysis += "\n\n> Note: Provider streaming failed; fell back to the local static analyzer."
         metadata.update(query_type=query.query, language=query.language,
                         code_length=len(query.code), line_count=len(query.code.splitlines()))
@@ -610,10 +678,10 @@ async def stream_explanation(query: CodeQuery):
     return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 
 
-def _call_llm_provider(prompt: str) -> tuple[Optional[str], Optional[str]]:
+def _call_llm_provider(prompt: str) -> tuple[Optional[str], Optional[ProviderError]]:
     """Call an optional OpenAI-compatible chat completions endpoint.
 
-    Returns a tuple of ``(response_text, error_message)``.
+    Returns a tuple of ``(response_text, provider_error)``.
     If no API key is configured, returns ``(None, None)``.
     """
     api_key = os.getenv("OPENAI_API_KEY", "").strip()
@@ -648,12 +716,16 @@ def _call_llm_provider(prompt: str) -> tuple[Optional[str], Optional[str]]:
             timeout=20.0,
         )
         response.raise_for_status()
-        payload = response.json()
-        content = payload["choices"][0]["message"]["content"].strip()
-        return content, None
     except Exception as exc:
-        return None, str(exc)
+        return None, _classify_request_error(exc)
 
+    try:
+        content = response.json()["choices"][0]["message"]["content"]
+    except (ValueError, LookupError, TypeError, RecursionError):
+        content = None
+    if not isinstance(content, str) or not content.strip():
+        return None, ProviderError(ProviderErrorCategory.INVALID_RESPONSE)
+    return content.strip(), None
 
 # --- Local Static Analyzers ---
 def _build_python_suggestions(code: str, tree: ast.AST) -> list[str]:
@@ -1137,7 +1209,7 @@ def analyze_snippet(
 
     metadata: dict[str, Any] = {"provider": "local-analyzer"}
     if provider_error:
-        metadata["provider_error"] = provider_error
+        metadata.update(provider_error.as_metadata())
         analysis += (
             "\n\n> Note: Configured LLM provider was unreachable; "
             "fell back to the local static analyzer."
@@ -1502,7 +1574,7 @@ def generate_test_cases(code: str, language: str, framework: str) -> tuple[list[
 
     metadata: dict[str, Any] = {"provider": "local-analyzer"}
     if provider_error:
-        metadata["provider_error"] = provider_error
+        metadata.update(provider_error.as_metadata())
     return tests, metadata
 
 

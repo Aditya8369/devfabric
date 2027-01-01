@@ -394,6 +394,22 @@ function App() {
     setError('');
   };
 
+  const handleClear = () => {
+    pendingLive.current?.cancel();
+    pendingLive.current = null;
+    activeRequest.current?.abort();
+    activeRequest.current = null;
+    setLoading(false);
+    setStreamActive(false);
+    setCode('');
+    setContext('');
+    setResponse(null);
+    setResultType(null);
+    setError('');
+    setCopied(false);
+  };
+
+  const runAnalysis = useCallback(async ({ code, language, operation, context, framework }, controller = new AbortController()) => {
   const handleAnalyze = useCallback(async () => {
     if (!code.trim()) {
       cancelInFlightRequest();
@@ -897,6 +913,9 @@ function App() {
               )}
               <button type="button" className="btn-secondary" onClick={handleLoadSample}>
                 Load Sample
+              </button>
+              <button type="button" className="btn-secondary" onClick={handleClear}>
+                Clear
               </button>
             </div>
           </div>

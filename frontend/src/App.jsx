@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import './App.css';
+import './interactions.css';
 
 const SAMPLE_SNIPPETS = {
   python: `def fetch_user_scores(users=[]):
@@ -184,7 +185,7 @@ function App() {
               <button
                 key={op.id}
                 type="button"
-                className={`op-card ${operation === op.id ? 'active' : ''}`}
+                className={`op-card transition-interactive hover-lift ${operation === op.id ? 'active' : ''}`}
                 onClick={() => setOperation(op.id)}
                 aria-pressed={operation === op.id}
               >
@@ -200,6 +201,7 @@ function App() {
             <h2>2. Source Code</h2>
             <div className="controls">
               <select
+                className="transition-interactive"
                 aria-label="Programming language"
                 value={language}
                 onChange={handleLanguageChange}
@@ -208,13 +210,14 @@ function App() {
                 <option value="javascript">JavaScript</option>
                 <option value="typescript">TypeScript</option>
               </select>
-              <button type="button" className="btn-secondary" onClick={handleLoadSample}>
+              <button type="button" className="btn-secondary transition-interactive hover-press" onClick={handleLoadSample}>
                 Load Sample
               </button>
             </div>
           </div>
 
           <textarea
+            className="transition-interactive"
             aria-label="Code to analyze"
             value={code}
             onChange={(e) => setCode(e.target.value)}
@@ -227,6 +230,7 @@ function App() {
             <div className="context-row">
               <label htmlFor="context-input">Optional context</label>
               <input
+                className="transition-interactive"
                 id="context-input"
                 type="text"
                 value={context}
@@ -239,7 +243,7 @@ function App() {
           <div className="action-row">
             <button
               type="button"
-              className="btn-primary"
+              className="btn-primary transition-interactive hover-press"
               onClick={handleAnalyze}
               disabled={loading}
             >
@@ -261,7 +265,7 @@ function App() {
                 <h2>Result</h2>
                 <span className="provider-badge">{providerLabel}</span>
               </div>
-              <button type="button" className="btn-secondary" onClick={handleCopy}>
+              <button type="button" className="btn-secondary transition-interactive hover-press" onClick={handleCopy}>
                 {copied ? 'Copied!' : 'Copy Output'}
               </button>
             </div>
@@ -327,7 +331,7 @@ function App() {
       <footer className="footer">
         <div className="footer-inner">
           <div className="footer-brand">
-            <a className="footer-logo" href="#top">
+            <a className="footer-logo transition-interactive interactive-link" href="#top">
               DevFabric
             </a>
             <p>
@@ -342,6 +346,7 @@ function App() {
                 {OPERATIONS.map((op) => (
                   <li key={op.id}>
                     <a
+                      className="transition-interactive interactive-link"
                       href="#operations"
                       onClick={() => setOperation(op.id)}
                     >
@@ -357,6 +362,7 @@ function App() {
               <ul>
                 <li>
                   <a
+                    className="transition-interactive interactive-link"
                     href="https://github.com/deepikagandla7456/devfabric"
                     target="_blank"
                     rel="noopener noreferrer"
@@ -366,6 +372,7 @@ function App() {
                 </li>
                 <li>
                   <a
+                    className="transition-interactive interactive-link"
                     href="https://github.com/deepikagandla7456/devfabric/blob/main/.github/CONTRIBUTING.md"
                     target="_blank"
                     rel="noopener noreferrer"
@@ -375,6 +382,7 @@ function App() {
                 </li>
                 <li>
                   <a
+                    className="transition-interactive interactive-link"
                     href="https://github.com/deepikagandla7456/devfabric/issues"
                     target="_blank"
                     rel="noopener noreferrer"
@@ -389,12 +397,12 @@ function App() {
               <h2>Resources</h2>
               <ul>
                 <li>
-                  <a href="/docs" target="_blank" rel="noopener noreferrer">
+                  <a className="transition-interactive interactive-link" href="/docs" target="_blank" rel="noopener noreferrer">
                     API documentation
                   </a>
                 </li>
                 <li>
-                  <a href="/api/health" target="_blank" rel="noopener noreferrer">
+                  <a className="transition-interactive interactive-link" href="/api/health" target="_blank" rel="noopener noreferrer">
                     API health
                   </a>
                 </li>

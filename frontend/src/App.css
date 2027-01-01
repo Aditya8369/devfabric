@@ -107,11 +107,6 @@ body {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  transition: border-color 0.2s, background 0.2s;
-}
-
-.op-card:hover {
-  border-color: var(--accent);
 }
 
 .op-card.active {
@@ -198,11 +193,6 @@ input:focus {
   font-size: 0.95rem;
   font-weight: 600;
   cursor: pointer;
-  transition: background 0.2s;
-}
-
-.btn-primary:hover:not(:disabled) {
-  background: var(--green-hover);
 }
 
 .btn-primary:disabled {
@@ -219,11 +209,6 @@ input:focus {
   font-size: 0.85rem;
   font-weight: 500;
   cursor: pointer;
-  transition: border-color 0.2s;
-}
-
-.btn-secondary:hover {
-  border-color: var(--accent);
 }
 
 .alert-error {
@@ -406,10 +391,6 @@ input:focus {
   color: var(--muted);
   font-size: 0.9rem;
   text-decoration: none;
-}
-
-.footer a:hover {
-  color: var(--accent);
 }
 
 .footer-bottom {

@@ -1,5 +1,27 @@
-import React, { useState } from 'react';
+import React, { lazy, Suspense, useState } from 'react';
 import './App.css';
+import './ResultsPanel.css';
+
+const ResultsPanel = lazy(() => import('./ResultsPanel'));
+
+class ResultsBoundary extends React.Component {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    if (this.state.failed) {
+      return (
+        <div className="alert-error" role="alert">
+          Results could not be loaded. <button type="button" className="btn-secondary" onClick={() => window.location.reload()}>Reload page</button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 const SAMPLE_SNIPPETS = {
   python: `def fetch_user_scores(users=[]):
@@ -64,7 +86,6 @@ function App() {
   const [resultType, setResultType] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  const [copied, setCopied] = useState(false);
 
   const selectedOp = OPERATIONS.find((op) => op.id === operation) || OPERATIONS[0];
 
@@ -89,7 +110,6 @@ function App() {
     setLoading(true);
     setError('');
     setResponse(null);
-    setCopied(false);
 
     const payload =
       operation === 'generate-tests'
@@ -136,33 +156,6 @@ function App() {
     }
   };
 
-  const getCopyText = () => {
-    if (!response) return '';
-    if (resultType === 'explain') {
-      return response.analysis || '';
-    }
-    if (resultType === 'generate-tests') {
-      return (response.tests || []).join('\n\n');
-    }
-    return (response.issues || []).join('\n');
-  };
-
-  const handleCopy = async () => {
-    const text = getCopyText();
-    if (!text) return;
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      setError('Could not copy output to clipboard in this browser context.');
-    }
-  };
-
-  const providerLabel =
-    response?.metadata?.provider === 'openai-compatible'
-      ? `LLM: ${response.metadata.model || 'OpenAI-compatible'}`
-      : 'Local Static Analyzer';
 
   return (
     <div className="app">
@@ -255,72 +248,11 @@ function App() {
         )}
 
         {response && (
-          <section className="card response" aria-live="polite">
-            <div className="card-header">
-              <div className="response-title">
-                <h2>Result</h2>
-                <span className="provider-badge">{providerLabel}</span>
-              </div>
-              <button type="button" className="btn-secondary" onClick={handleCopy}>
-                {copied ? 'Copied!' : 'Copy Output'}
-              </button>
-            </div>
-
-            {resultType === 'explain' && (
-              <>
-                <pre className="output-block">{response.analysis}</pre>
-                {Array.isArray(response.suggestions) && response.suggestions.length > 0 && (
-                  <div className="suggestions">
-                    <h3>Code Quality Suggestions</h3>
-                    <ul>
-                      {response.suggestions.map((suggestion, index) => (
-                        <li key={index}>{suggestion}</li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-              </>
-            )}
-
-            {resultType === 'generate-tests' && (
-              <>
-                <p className="result-meta">
-                  Generated <strong>{response.count}</strong> {response.framework} test block(s)
-                  for {response.language}.
-                </p>
-                {(response.tests || []).map((testCode, index) => (
-                  <pre className="output-block" key={index}>
-                    {testCode}
-                  </pre>
-                ))}
-              </>
-            )}
-
-            {resultType === 'debug' && (
-              <>
-                {response.count === 0 ? (
-                  <div className="alert-success">
-                    No obvious static bugs or anti-patterns detected.
-                  </div>
-                ) : (
-                  <div className="issue-list">
-                    {(response.details || []).map((item, index) => (
-                      <div className={`issue-item severity-${item.severity}`} key={index}>
-                        <div className="issue-meta">
-                          <span className="severity-pill">{item.severity.toUpperCase()}</span>
-                          {item.line && <span className="line-pill">Line {item.line}</span>}
-                        </div>
-                        <p className="issue-message">{item.message}</p>
-                        {item.suggestion && (
-                          <p className="issue-suggestion">Fix: {item.suggestion}</p>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </>
-            )}
-          </section>
+          <ResultsBoundary>
+            <Suspense fallback={<p className="card" role="status">Loading results...</p>}>
+              <ResultsPanel response={response} resultType={resultType} onError={setError} />
+            </Suspense>
+          </ResultsBoundary>
         )}
       </main>
 

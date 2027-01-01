@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import './App.css';
+import FeaturesSection from './FeaturesSection';
 
 const SAMPLE_SNIPPETS = {
   python: `def fetch_user_scores(users=[]):
@@ -175,6 +176,15 @@ function App() {
       </header>
 
       <main className="container">
+        <FeaturesSection
+          onSelect={(id) => {
+            setOperation(id);
+            const button = document.getElementById(`operation-${id}`);
+            button?.focus({ preventScroll: true });
+            const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+            button?.scrollIntoView?.({ behavior: reduced ? 'auto' : 'smooth', block: 'center' });
+          }}
+        />
         <section className="card" id="operations">
           <div className="card-header">
             <h2>1. Choose Operation</h2>
@@ -183,6 +193,7 @@ function App() {
             {OPERATIONS.map((op) => (
               <button
                 key={op.id}
+                id={`operation-${op.id}`}
                 type="button"
                 className={`op-card ${operation === op.id ? 'active' : ''}`}
                 onClick={() => setOperation(op.id)}

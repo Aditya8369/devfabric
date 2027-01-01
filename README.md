@@ -223,6 +223,25 @@ The API accepts Python, JavaScript, and TypeScript code. See `/docs` for request
 
 Enable **Stream explanations** in the dashboard to receive provider output progressively. The streaming endpoint accepts the same request as `/api/ai/explain` and emits `delta` events with a `text` field, followed by a `result` event containing the full JSON response. Closing the request cancels the provider connection. If the provider is unavailable or its stream ends early, the final result replaces any partial text with the local analysis. The regular JSON endpoint remains available.
 
+### Configurable local analysis rules
+
+`/api/ai/explain` and `/api/ai/debug` accept an optional `disabled_rules` list of rule identifiers to opt out of specific local analyzer checks while keeping all rules enabled by default. Passing an unknown rule identifier returns a `422` validation error.
+
+Supported rule identifiers:
+- `bare-except`: Bare `except:` clauses in Python
+- `silent-except`: `except` blocks that silently ignore errors with `pass`
+- `mutable-default`: Mutable default arguments (`list`, `dict`, `set`) in Python functions
+- `eval-exec`: `eval()` and `exec()` calls
+- `print-call`: `print()` calls in Python when `logging` is not used
+- `none-comparison`: `== None` and `!= None` comparisons in Python
+- `loose-equality`: Loose equality (`==`) in JavaScript/TypeScript
+- `console-log`: `console.log()` calls in JavaScript/TypeScript
+- `missing-type-hints`: Missing type hints in Python functions
+- `missing-docstrings`: Missing docstrings in Python functions and classes
+- `long-function`: Python functions longer than 30 lines
+- `missing-error-handling`: Missing `try`/`except` or `try`/`catch` error handling
+- `var-declaration`: Use of `var` instead of `const` or `let` in JavaScript/TypeScript
+
 ### Try the API with curl
 
 Start the backend with `python -m uvicorn app:app --reload`.

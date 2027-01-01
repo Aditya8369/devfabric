@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import './App.css';
+import KeyboardShortcuts, { ANALYZE_SHORTCUT, ShortcutBadge, ShortcutTooltip } from './KeyboardShortcuts';
 
 const SAMPLE_SNIPPETS = {
   python: `def fetch_user_scores(users=[]):
@@ -80,7 +81,7 @@ function App() {
     setError('');
   };
 
-  const handleAnalyze = async () => {
+  const handleAnalyze = useCallback(async () => {
     if (!code.trim()) {
       setError('Please paste or load a code snippet before running DevFabric.');
       return;
@@ -134,7 +135,19 @@ function App() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [code, context, language, operation, selectedOp]);
+
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey) ||
+        event.altKey || event.shiftKey || event.repeat || event.isComposing ||
+        document.querySelector('dialog[open]')) return;
+      event.preventDefault();
+      if (!loading) handleAnalyze();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleAnalyze, loading]);
 
   const getCopyText = () => {
     if (!response) return '';
@@ -172,6 +185,7 @@ function App() {
           Open-source AI-powered Developer Experience Platform for code understanding,
           debugging, automated test generation, and code quality checks.
         </p>
+        <KeyboardShortcuts />
       </header>
 
       <main className="container">
@@ -237,14 +251,19 @@ function App() {
           )}
 
           <div className="action-row">
-            <button
-              type="button"
-              className="btn-primary"
-              onClick={handleAnalyze}
-              disabled={loading}
-            >
-              {loading ? 'Analyzing...' : `Run ${selectedOp.label}`}
-            </button>
+            <ShortcutTooltip id="analyze-shortcut-tip" text={`Run with ${ANALYZE_SHORTCUT}`}>
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={handleAnalyze}
+                disabled={loading}
+                aria-describedby="analyze-shortcut-tip"
+                aria-keyshortcuts="Control+Enter Meta+Enter"
+              >
+                {loading ? 'Analyzing...' : `Run ${selectedOp.label}`}
+                {!loading && <ShortcutBadge>{ANALYZE_SHORTCUT}</ShortcutBadge>}
+              </button>
+            </ShortcutTooltip>
           </div>
         </section>
 

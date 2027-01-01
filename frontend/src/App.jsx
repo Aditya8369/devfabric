@@ -143,6 +143,18 @@ function App() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [useBackgroundJob, setUseBackgroundJob] = useState(false);
+  const [activeJob, setActiveJob] = useState(null);
+  const pollTimerRef = useRef(null);
+
+  const stopPolling = () => {
+    if (pollTimerRef.current) {
+      clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => () => stopPolling(), []);
   const [authRequired, setAuthRequired] = useState(false);
   const [apiKey, setApiKey] = useState(() => {
     try {
@@ -301,6 +313,58 @@ function App() {
     setError('');
   };
 
+  const parseErrorMessage = (data, status) => {
+    if (typeof data.detail === 'string') return data.detail;
+    if (Array.isArray(data.detail)) return data.detail.map((d) => d.msg).join('; ');
+    return `Request failed with status ${status}`;
+  };
+
+  const pollJobStatus = async (jobId, opId) => {
+    try {
+      const res = await fetch(`/api/jobs/${jobId}`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(parseErrorMessage(data, res.status));
+      }
+
+      setActiveJob(data);
+
+      if (data.status === 'completed') {
+        setResultType(opId);
+        setResponse(data.result || {});
+        setLoading(false);
+        stopPolling();
+        return;
+      }
+
+      if (data.status === 'failed') {
+        setError(data.error?.message || data.message || 'Background job failed.');
+        setLoading(false);
+        stopPolling();
+        return;
+      }
+
+      pollTimerRef.current = setTimeout(() => pollJobStatus(jobId, opId), 400);
+    } catch (err) {
+      setError(
+        err.message ||
+          'Unable to retrieve background job status from the DevFabric API.'
+      );
+      setLoading(false);
+      stopPolling();
+    }
+  };
+
+  const handleCancelJob = async () => {
+    if (!activeJob?.job_id) return;
+    stopPolling();
+    try {
+      await fetch(`/api/jobs/${activeJob.job_id}`, { method: 'DELETE' });
+    } catch {
+      // Ignore network errors when cancelling
+    }
+    setActiveJob(null);
+    setLoading(false);
   const handleClearResult = () => {
     setResult(null);
     resetCopied();
@@ -337,6 +401,11 @@ function App() {
       return;
     }
 
+    stopPolling();
+    setLoading(true);
+    setError('');
+    setResponse(null);
+    setActiveJob(null);
     const requestSnapshot = {
       operation: selectedOp.id,
       operationLabel: selectedOp.label,
@@ -387,6 +456,31 @@ function App() {
           };
 
     try {
+      if (useBackgroundJob) {
+        const res = await fetch('/api/jobs/analyze', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            operation,
+            ...payload,
+          }),
+        });
+        const job = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(parseErrorMessage(job, res.status));
+        }
+        setActiveJob(job);
+        if (job.status === 'completed') {
+          setResultType(operation);
+          setResponse(job.result || {});
+          setLoading(false);
+          return;
+        }
+        if (job.status === 'failed') {
+          throw new Error(job.error?.message || job.message || 'Background job failed.');
+        }
+        pollTimerRef.current = setTimeout(() => pollJobStatus(job.job_id, operation), 300);
+        return;
       const headers = { 'Content-Type': 'application/json' };
       if (apiKey.trim()) {
         headers.Authorization = `Bearer ${apiKey.trim()}`;
@@ -434,6 +528,7 @@ function App() {
       }
 
       if (!res.ok) {
+        throw new Error(parseErrorMessage(data, res.status));
         if (res.status === 401) {
           setAuthRequired(true);
         }
@@ -455,6 +550,7 @@ function App() {
       setResultType(operation);
       setAnalyzedCode(code);
       setResponse(data);
+      setLoading(false);
       const timestamp = new Date().toISOString();
       const entry = {
         id: `${timestamp}-${Math.random().toString(36).slice(2)}`,
@@ -480,6 +576,7 @@ function App() {
         err.message ||
           'Unable to reach the DevFabric API. Make sure the backend server is running.'
       );
+      setLoading(false);
     } finally {
       if (activeRequest.current === controller) {
         activeRequest.current = null;
@@ -818,6 +915,15 @@ function App() {
           )}
 
           <div className="action-row">
+            <label className="job-toggle">
+              <input
+                type="checkbox"
+                checked={useBackgroundJob}
+                onChange={(e) => setUseBackgroundJob(e.target.checked)}
+                disabled={loading}
+              />
+              <span>Run as tracked background job</span>
+            </label>
             <button
               type="button"
               className="btn-primary transition-interactive hover-press"
@@ -841,6 +947,33 @@ function App() {
             </ShortcutTooltip>
           </div>
         </section>
+
+        {activeJob && (
+          <section className="card job-status-card" aria-live="polite">
+            <div className="card-header">
+              <div className="response-title">
+                <h2>Background Job</h2>
+                <span className={`job-badge status-${activeJob.status}`}>
+                  {activeJob.status.toUpperCase()}
+                </span>
+              </div>
+              {!['completed', 'failed'].includes(activeJob.status) && (
+                <button type="button" className="btn-secondary" onClick={handleCancelJob}>
+                  Cancel Job
+                </button>
+              )}
+            </div>
+            <p className="job-message">
+              {activeJob.message} ({activeJob.progress}%)
+            </p>
+            <div className="progress-track" role="progressbar" aria-valuenow={activeJob.progress} aria-valuemin={0} aria-valuemax={100}>
+              <div className="progress-fill" style={{ width: `${activeJob.progress}%` }} />
+            </div>
+            <p className="job-meta">
+              Job ID: <code>{activeJob.job_id}</code> · Stage: <code>{activeJob.stage}</code>
+            </p>
+          </section>
+        )}
 
         {error && (
           <div className="alert-error" role="alert">

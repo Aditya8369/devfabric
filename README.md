@@ -221,6 +221,10 @@ Press **Ctrl+C** in each terminal to stop its service independently.
 | `POST` | `/api/ai/explain/stream` | Stream explanation text as server-sent events |
 | `POST` | `/api/ai/debug` | Report selected potential issues |
 | `POST` | `/api/ai/generate-tests` | Generate test snippets |
+| `POST` | `/api/jobs/analyze` | Submit an asynchronous background analysis job (`202`) |
+| `GET` | `/api/jobs` | List tracked background jobs and resource bounds |
+| `GET` | `/api/jobs/{job_id}` | Retrieve job progress, status, and terminal result or error |
+| `DELETE` | `/api/jobs/{job_id}` | Cancel a queued job or delete a tracked job record |
 | `POST` | `/api/ai/analyze-project` | Analyze related files together, attributing findings per file |
 
 The API accepts Python, JavaScript, and TypeScript code. See `/docs` for request and response schemas.
@@ -361,6 +365,13 @@ Locally generated snippets are templates, not guaranteed runnable tests. The exa
 | `DEVFABRIC_API_KEYS` | *(unset)* | Optional comma-separated API keys to protect `/api/ai/*` endpoints |
 | `DEVFABRIC_API_KEY` | *(unset)* | Optional single API key fallback (merged with `DEVFABRIC_API_KEYS`) |
 | `DEVFABRIC_API_URL` | `http://127.0.0.1:8000` | Backend URL used by the Rust CLI prototype |
+| `DEVFABRIC_JOB_STORE` | `sqlite` | Background job store backend (`sqlite` or `memory`) |
+| `DEVFABRIC_JOB_STORE_PATH` | *(system temp dir)* | Custom SQLite path for background job persistence |
+| `DEVFABRIC_JOB_TTL_SECONDS` | `3600` | Job expiration time in seconds (`410 Gone` once expired) |
+| `DEVFABRIC_MAX_JOBS` | `200` | Maximum stored jobs before evicting terminal/rejecting (`429`) |
+| `DEVFABRIC_JOB_WORKERS` | `2` | Bounded worker thread pool size for background jobs |
+| `DEVFABRIC_JOB_TIMEOUT_SECONDS` | `60` | Per-job execution timeout before transitioning to `failed` |
+| `DEVFABRIC_JOB_EXECUTION_MODE` | `auto` | `auto` (`background` locally, `inline` on Vercel), `background`, or `inline` |
 
 Do not commit `.env` files or credentials.
 
@@ -418,6 +429,12 @@ Neither field is present when the provider succeeds or no `OPENAI_API_KEY` is se
 
 The repository includes a Vercel configuration in [`vercel.json`](vercel.json) for the frontend and backend services. Deployment requires importing the repository into Vercel and configuring any environment variables you need. LLM credentials are optional.
 
+### Background jobs & environment compatibility
+
+Long-running analyses can be submitted to `POST /api/jobs/analyze` and polled via `GET /api/jobs/{job_id}` through `queued`, `running`, `completed`, and `failed` states with explicit progress (`0`–`100`), stage, and `expires_at` metadata.
+
+- **Local development:** Uses a zero-dependency SQLite store (`DEVFABRIC_JOB_STORE=sqlite`) and a bounded `ThreadPoolExecutor` (`DEVFABRIC_JOB_WORKERS=2`) so jobs survive `--reload` restarts without requiring Redis or external brokers.
+- **Serverless (Vercel):** When `VERCEL` is detected (`DEVFABRIC_JOB_EXECUTION_MODE=auto`), jobs execute inline during the request while still persisting the full tracked job lifecycle in `/tmp`. For multi-instance horizontal scaling, swap in a shared external `JobStore` implementation.
 The Python backend bundles `tree-sitter` and `tree-sitter-typescript` from [`requirements.txt`](requirements.txt) for parser-backed TypeScript analysis, so Python serverless environments (such as Vercel) do not need Node.js or external compiler binaries at runtime.
 The frontend publishes `sitemap.xml` and `robots.txt` at the site root. The sitemap lists the canonical public home page at `https://devfabric.vercel.app/`; the API and API documentation are excluded from crawler discovery because they are not public search landing pages. If the canonical deployment domain changes, update both files together. Robots directives are crawler guidance, not access controls.
 

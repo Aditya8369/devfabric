@@ -57,6 +57,8 @@ Contributors can help improve frontend error handling, backend behavior and test
 
 See the [good first issue guide](.github/GOOD_FIRST_ISSUE.md) and [open issues](https://github.com/deepikagandla7456/devfabric/issues) for ways to get started.
 
+The [brand guidelines](docs/brand.md) describe the SVG mark and its light and dark variants.
+
 ### Issue levels
 
 Official issue-level labels and criteria have not been announced for the repository yet. **Level guidance is coming soon.** Until then, use each issue's description to understand its scope and ask for clarification if needed.

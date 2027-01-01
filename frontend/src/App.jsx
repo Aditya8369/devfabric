@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import './App.css';
+import BrandMark from './BrandMark';
 
 const SAMPLE_SNIPPETS = {
   python: `def fetch_user_scores(users=[]):
@@ -167,7 +168,7 @@ function App() {
   return (
     <div className="app">
       <header className="hero" id="top">
-        <h1>DevFabric</h1>
+        <h1 className="brand-lockup"><BrandMark /> <span>DevFabric</span></h1>
         <p className="subtitle">
           Open-source AI-powered Developer Experience Platform for code understanding,
           debugging, automated test generation, and code quality checks.
@@ -327,8 +328,8 @@ function App() {
       <footer className="footer">
         <div className="footer-inner">
           <div className="footer-brand">
-            <a className="footer-logo" href="#top">
-              DevFabric
+            <a className="footer-logo brand-lockup" href="#top">
+              <BrandMark /> <span>DevFabric</span>
             </a>
             <p>
               Open-source tools for understanding code, finding bugs, and generating tests.

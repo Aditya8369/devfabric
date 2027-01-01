@@ -1,3 +1,10 @@
+import React, { useEffect, useRef, useState } from 'react';
+import './App.css';
+import {
+  createResultSnapshot,
+  formatChangedFields,
+  getChangedRequestFields,
+} from './resultState';
 import React, { useCallback, useEffect, useState } from 'react';
 import './App.css';
 import BrandMark from './BrandMark';
@@ -105,6 +112,27 @@ function App() {
   const [framework, setFramework] = useState('pytest');
   const [operation, setOperation] = useState('explain');
   const [context, setContext] = useState('');
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const copyTimeoutRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimeoutRef.current) {
+        clearTimeout(copyTimeoutRef.current);
+      }
+    };
+  }, []);
+
+  const resetCopied = () => {
+    if (copyTimeoutRef.current) {
+      clearTimeout(copyTimeoutRef.current);
+      copyTimeoutRef.current = null;
+    }
+    setCopied(false);
+  };
   const [localOnly, setLocalOnly] = useState(false);
   const [response, setResponse] = useState(null);
   const [analyzedCode, setAnalyzedCode] = useState('');
@@ -147,6 +175,18 @@ function App() {
   const findingButtonRefs = useRef([]);
 
   const selectedOp = OPERATIONS.find((op) => op.id === operation) || OPERATIONS[0];
+  const changedFields = getChangedRequestFields(result, {
+    operation,
+    language,
+    code,
+    context,
+  });
+  const isResultOutdated = changedFields.length > 0;
+
+  const handleOperationChange = (nextOperation) => {
+    setOperation(nextOperation);
+    setError('');
+  };
 
   const submittedLines = useMemo(
     () => splitSourceLines(submittedCode),
@@ -205,6 +245,31 @@ function App() {
     const nextLang = e.target.value;
     cancelInFlightRequest();
     setLanguage(nextLang);
+    setError('');
+  };
+
+  const handleCodeChange = (e) => {
+    setCode(e.target.value);
+    if (error) {
+      setError('');
+    }
+  };
+
+  const handleContextChange = (e) => {
+    setContext(e.target.value);
+  };
+
+  const handleLoadSample = () => {
+    setCode(SAMPLE_SNIPPETS[language] || SAMPLE_SNIPPETS.python);
+    setError('');
+  };
+
+  const handleClearResult = () => {
+    setResult(null);
+    resetCopied();
+  };
+
+  const handleAnalyze = async () => {
     setExampleId('');
     const availableFrameworks = TEST_FRAMEWORKS[nextLang] || TEST_FRAMEWORKS.python;
     if (!availableFrameworks.some((fw) => fw.value === framework)) {
@@ -235,6 +300,18 @@ function App() {
       return;
     }
 
+    const requestSnapshot = {
+      operation: selectedOp.id,
+      operationLabel: selectedOp.label,
+      language,
+      code,
+      context,
+    };
+
+    setLoading(true);
+    setError('');
+    setResult(null);
+    resetCopied();
     activeRequest.current?.abort();
     activeRequest.current = controller;
     const opConfig = OPERATIONS.find((op) => op.id === operation) || OPERATIONS[0];
@@ -249,8 +326,17 @@ function App() {
     setDownloaded(false);
 
     const payload =
-      operation === 'generate-tests'
+      requestSnapshot.operation === 'generate-tests'
         ? {
+            code: requestSnapshot.code,
+            language: requestSnapshot.language,
+            framework: requestSnapshot.language === 'python' ? 'pytest' : 'jest',
+          }
+        : {
+            code: requestSnapshot.code,
+            query: requestSnapshot.operation,
+            context: requestSnapshot.context,
+            language: requestSnapshot.language,
             code,
             language,
             framework: targetFramework,
@@ -314,6 +400,12 @@ function App() {
         throw new Error(detail);
       }
 
+      setResult(
+        createResultSnapshot({
+          ...requestSnapshot,
+          data,
+        })
+      );
       setResultType(operation);
       setAnalyzedCode(code);
       setResponse(data);
@@ -408,14 +500,14 @@ function App() {
   }, [handleAnalyze, loading]);
 
   const getCopyText = () => {
-    if (!response) return '';
-    if (resultType === 'explain') {
-      return response.analysis || '';
+    if (!result?.data) return '';
+    if (result.operation === 'explain') {
+      return result.data.analysis || '';
     }
-    if (resultType === 'generate-tests') {
-      return (response.tests || []).join('\n\n');
+    if (result.operation === 'generate-tests') {
+      return (result.data.tests || []).join('\n\n');
     }
-    return (response.issues || []).join('\n');
+    return (result.data.issues || []).join('\n');
   };
 
   const getTestFilename = (lang) => {
@@ -444,8 +536,12 @@ function App() {
     if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
+      resetCopied();
       setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      copyTimeoutRef.current = setTimeout(() => {
+        setCopied(false);
+        copyTimeoutRef.current = null;
+      }, 2000);
     } catch {
       setError('Could not copy output to clipboard in this browser context.');
     }
@@ -475,6 +571,8 @@ function App() {
   };
 
   const providerLabel =
+    result?.data?.metadata?.provider === 'openai-compatible'
+      ? `LLM: ${result.data.metadata.model || 'OpenAI-compatible'}`
     response?.metadata?.provider === 'openai-compatible'
       ? `LLM: ${response.metadata.model || 'OpenAI-compatible'}`
   const isOpenAIProvider = response?.metadata?.provider === 'openai-compatible';
@@ -558,6 +656,8 @@ function App() {
                 key={op.id}
                 id={`operation-${op.id}`}
                 type="button"
+                className={`op-card ${operation === op.id ? 'active' : ''}`}
+                onClick={() => handleOperationChange(op.id)}
                 className={`op-card transition-interactive hover-lift ${operation === op.id ? 'active' : ''}`}
                 className={`op-card shadow-sm shadow-interactive ${operation === op.id ? 'active' : ''}`}
                 onClick={() => setOperation(op.id)}
@@ -624,6 +724,7 @@ function App() {
             className="transition-interactive"
             aria-label="Code to analyze"
             value={code}
+            onChange={handleCodeChange}
             onChange={(e) => { setCode(e.target.value); setExampleId(''); }}
             placeholder="Paste your source code here..."
             rows={12}
@@ -650,7 +751,7 @@ function App() {
                 id="context-input"
                 type="text"
                 value={context}
-                onChange={(e) => setContext(e.target.value)}
+                onChange={handleContextChange}
                 placeholder="e.g., FastAPI route handler, homework helper, performance review..."
               />
             </div>
@@ -687,6 +788,45 @@ function App() {
           </div>
         )}
 
+        {result && (
+          <section
+            className={`card response ${isResultOutdated ? 'is-outdated' : ''}`}
+            aria-live="polite"
+            data-result-operation={result.operation}
+          >
+            <div className="card-header">
+              <div className="response-title">
+                <h2>Result</h2>
+                <span className="origin-badge">
+                  {result.operationLabel} &middot; {result.languageLabel}
+                </span>
+                <span className="provider-badge">{providerLabel}</span>
+                {isResultOutdated && (
+                  <span className="stale-badge">Outdated</span>
+                )}
+              </div>
+              <div className="controls">
+                <button type="button" className="btn-secondary" onClick={handleCopy}>
+                  {copied ? 'Copied!' : 'Copy Output'}
+                </button>
+                <button type="button" className="btn-secondary" onClick={handleClearResult}>
+                  Clear Result
+                </button>
+              </div>
+            </div>
+
+            {isResultOutdated && (
+              <div className="alert-outdated" role="status">
+                Showing previous <strong>{result.operationLabel}</strong> ({result.languageLabel})
+                result. Changed since last run: {formatChangedFields(changedFields)}. Run{' '}
+                <strong>{selectedOp.label}</strong> to update.
+              </div>
+            )}
+
+            {result.operation === 'explain' && (
+              <>
+                <pre className="output-block">{result.data.analysis}</pre>
+                {Array.isArray(result.data.suggestions) && result.data.suggestions.length > 0 && (
         {streamActive && (
           <button type="button" className="btn-secondary" onClick={() => {
             activeRequest.current?.abort();
@@ -776,7 +916,7 @@ function App() {
                   <div className="suggestions">
                     <h3>Code Quality Suggestions</h3>
                     <ul>
-                      {response.suggestions.map((suggestion, index) => (
+                      {result.data.suggestions.map((suggestion, index) => (
                         <li key={index}>{suggestion}</li>
                       ))}
                     </ul>
@@ -785,13 +925,13 @@ function App() {
               </>
             )}
 
-            {resultType === 'generate-tests' && (
+            {result.operation === 'generate-tests' && (
               <>
                 <p className="result-meta">
-                  Generated <strong>{response.count}</strong> {response.framework} test block(s)
-                  for {response.language}.
+                  Generated <strong>{result.data.count}</strong> {result.data.framework} test block(s)
+                  for {result.data.language}.
                 </p>
-                {(response.tests || []).map((testCode, index) => (
+                {(result.data.tests || []).map((testCode, index) => (
                   <pre className="output-block" key={index}>
                     {testCode}
                   </pre>
@@ -799,13 +939,19 @@ function App() {
               </>
             )}
 
-            {resultType === 'debug' && (
+            {result.operation === 'debug' && (
               <>
-                {response.count === 0 ? (
+                {result.data.count === 0 ? (
                   <div className="alert-success">
                     No obvious static bugs or anti-patterns detected.
                   </div>
                 ) : (
+                  <div className="issue-list">
+                    {(result.data.details || []).map((item, index) => (
+                      <div className={`issue-item severity-${item.severity}`} key={index}>
+                        <div className="issue-meta">
+                          <span className="severity-pill">{item.severity.toUpperCase()}</span>
+                          {item.line && <span className="line-pill">Line {item.line}</span>}
                   <div className="debug-layout">
                     <div className="issue-list" role="group" aria-label="Debug findings">
                       {debugDetails.map((item, index) => {
@@ -952,7 +1098,7 @@ function App() {
                     <a
                       className="transition-interactive interactive-link"
                       href="#operations"
-                      onClick={() => setOperation(op.id)}
+                      onClick={() => handleOperationChange(op.id)}
                     >
                       {op.label}
                     </a>

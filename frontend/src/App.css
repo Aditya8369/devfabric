@@ -467,14 +467,45 @@ input:focus {
   flex-wrap: wrap;
 }
 
+.response.is-outdated {
+  border-color: rgba(210, 153, 34, 0.55);
+}
+
+.alert-outdated {
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  border-radius: 8px;
+  border: 1px solid rgba(210, 153, 34, 0.45);
+  background: rgba(210, 153, 34, 0.12);
+  color: #f2cc60;
+  font-size: 0.88rem;
+}
+
+.origin-badge,
+.stale-badge,
 .provider-badge {
   font-size: var(--text-xs);
   padding: var(--space-1) var(--space-2);
   border-radius: 999px;
+  font-weight: 600;
+}
+
+.origin-badge {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+
+.stale-badge {
+  background: rgba(210, 153, 34, 0.16);
+  border: 1px solid rgba(210, 153, 34, 0.45);
+  color: #f2cc60;
+}
+
+.provider-badge {
   background: rgba(88, 166, 255, 0.14);
   border: 1px solid rgba(88, 166, 255, 0.35);
   color: var(--accent);
-  font-weight: 600;
 }
 
 .provider-badge-fallback {

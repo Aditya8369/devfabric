@@ -49,6 +49,15 @@ body {
   margin-bottom: 10px;
 }
 
+.hero-mark {
+  display: inline-block;
+  margin-bottom: 8px;
+}
+
+.hero-mark img {
+  display: block;
+}
+
 .subtitle {
   max-width: 680px;
   margin: 0 auto;
@@ -176,6 +185,25 @@ input:focus {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.live-analysis-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  cursor: pointer;
+}
+
+.live-analysis-option input {
+  width: auto;
+  padding: 0;
+  accent-color: var(--accent);
+}
+
+.live-analysis-note {
+  color: var(--muted);
+  font-size: 0.85rem;
 }
 
 .context-row label {

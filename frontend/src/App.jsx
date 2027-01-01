@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import './App.css';
+import { debounce } from './debounce';
 
 const SAMPLE_SNIPPETS = {
   python: `def fetch_user_scores(users=[]):
@@ -65,6 +66,9 @@ function App() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [liveAnalysis, setLiveAnalysis] = useState(false);
+  const activeRequest = useRef(null);
+  const pendingLive = useRef(null);
 
   const selectedOp = OPERATIONS.find((op) => op.id === operation) || OPERATIONS[0];
 
@@ -80,12 +84,15 @@ function App() {
     setError('');
   };
 
-  const handleAnalyze = async () => {
+  const runAnalysis = useCallback(async ({ code, language, operation, context }, controller = new AbortController()) => {
     if (!code.trim()) {
       setError('Please paste or load a code snippet before running DevFabric.');
       return;
     }
 
+    activeRequest.current?.abort();
+    activeRequest.current = controller;
+    const selectedOp = OPERATIONS.find(op => op.id === operation) || OPERATIONS[0];
     setLoading(true);
     setError('');
     setResponse(null);
@@ -110,6 +117,7 @@ function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
+        signal: controller.signal,
       });
 
       const data = await res.json().catch(() => ({}));
@@ -124,16 +132,49 @@ function App() {
         throw new Error(detail);
       }
 
-      setResultType(operation);
-      setResponse(data);
+      if (!controller.signal.aborted && activeRequest.current === controller) {
+        setResultType(operation);
+        setResponse(data);
+      }
     } catch (err) {
-      setError(
-        err.message ||
-          'Unable to reach the DevFabric API. Make sure the backend server is running.'
-      );
+      if (!controller.signal.aborted && activeRequest.current === controller) {
+        setError(
+          err.message ||
+            'Unable to reach the DevFabric API. Make sure the backend server is running.'
+        );
+      }
     } finally {
-      setLoading(false);
+      if (activeRequest.current === controller) {
+        activeRequest.current = null;
+        setLoading(false);
+      }
     }
+  }, []);
+
+  useEffect(() => {
+    if (!liveAnalysis || !code.trim()) return undefined;
+    let controller;
+    const schedule = debounce(() => {
+      controller = new AbortController();
+      runAnalysis({ code, language, operation, context }, controller);
+    }, 400);
+    pendingLive.current = schedule;
+    schedule();
+    return () => {
+      schedule.cancel();
+      controller?.abort();
+      if (pendingLive.current === schedule) pendingLive.current = null;
+    };
+  }, [liveAnalysis, code, language, operation, context, runAnalysis]);
+
+  useEffect(() => () => {
+    activeRequest.current?.abort();
+    activeRequest.current = null;
+  }, []);
+
+  const handleAnalyze = () => {
+    pendingLive.current?.cancel();
+    runAnalysis({ code, language, operation, context });
   };
 
   const getCopyText = () => {
@@ -167,6 +208,22 @@ function App() {
   return (
     <div className="app">
       <header className="hero" id="top">
+        <picture className="hero-mark">
+          <source
+            type="image/webp"
+            srcSet={`${process.env.PUBLIC_URL || ''}/images/devfabric-mark-96.webp 96w, ${process.env.PUBLIC_URL || ''}/images/devfabric-mark-192.webp 192w`}
+            sizes="48px"
+          />
+          <img
+            src={`${process.env.PUBLIC_URL || ''}/images/devfabric-mark-96.png`}
+            srcSet={`${process.env.PUBLIC_URL || ''}/images/devfabric-mark-96.png 96w, ${process.env.PUBLIC_URL || ''}/images/devfabric-mark-192.png 192w`}
+            sizes="48px"
+            width="48"
+            height="48"
+            alt=""
+            decoding="async"
+          />
+        </picture>
         <h1>DevFabric</h1>
         <p className="subtitle">
           Open-source AI-powered Developer Experience Platform for code understanding,
@@ -222,6 +279,14 @@ function App() {
             rows={12}
             spellCheck={false}
           />
+
+          <label className="live-analysis-option">
+            <input type="checkbox" checked={liveAnalysis} onChange={e => setLiveAnalysis(e.target.checked)} />
+            Live analysis
+          </label>
+          <p className="live-analysis-note">
+            When enabled, code is sent for analysis after you pause typing.
+          </p>
 
           {operation !== 'generate-tests' && (
             <div className="context-row">

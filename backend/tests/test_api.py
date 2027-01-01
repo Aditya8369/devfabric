@@ -169,3 +169,44 @@ def test_generate_tests_defaults_framework_by_language():
     )
     assert res.status_code == 200
     assert res.json()["framework"] == "jest"
+
+
+def test_generate_tests_unittest_emits_testcase_and_isolated_async():
+    code = (
+        "def sync_fn(x):\n"
+        "    return x\n\n"
+        "async def async_fn(y):\n"
+        "    return y\n\n"
+        "class Widget:\n"
+        "    pass\n"
+    )
+    res = client.post(
+        "/api/ai/generate-tests",
+        json={"code": code, "language": "python", "framework": "unittest"},
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["count"] == 3
+    sync_stub, async_stub, class_stub = data["tests"]
+
+    assert "class TestSyncFn(unittest.TestCase):" in sync_stub
+    assert "self.assertTrue(True)" in sync_stub
+    assert "class TestAsyncFn(unittest.IsolatedAsyncioTestCase):" in async_stub
+    assert "async def test_async_fn_happy_path(self):" in async_stub
+    assert "class TestWidget(unittest.TestCase):" in class_stub
+
+
+def test_generate_tests_mocha_uses_node_assert():
+    res = client.post(
+        "/api/ai/generate-tests",
+        json={
+            "code": "export function sum(a, b) { return a + b; }",
+            "language": "javascript",
+            "framework": "mocha",
+        },
+    )
+    assert res.status_code == 200
+    stub = res.json()["tests"][0]
+    assert "import assert from 'node:assert/strict';" in stub
+    assert "assert.ok(true);" in stub
+    assert "expect(" not in stub

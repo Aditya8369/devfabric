@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import './App.css';
+import AnalysisHistory, { HISTORY_KEY, HISTORY_LIMIT, readHistory } from './AnalysisHistory';
 
 const SAMPLE_SNIPPETS = {
   python: `def fetch_user_scores(users=[]):
@@ -65,6 +66,28 @@ function App() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [history, setHistory] = useState(readHistory);
+  const [storageWarning, setStorageWarning] = useState('');
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(HISTORY_KEY, JSON.stringify(history));
+      setStorageWarning('');
+    } catch {
+      setStorageWarning('Browser storage is unavailable or full. History may not persist.');
+    }
+  }, [history]);
+
+  const openHistory = (entry) => {
+    setCode(entry.code);
+    setLanguage(entry.language);
+    setOperation(entry.operation);
+    setContext(entry.context);
+    setResultType(entry.operation);
+    setResponse(entry.response);
+    setError('');
+    setCopied(false);
+  };
 
   const selectedOp = OPERATIONS.find((op) => op.id === operation) || OPERATIONS[0];
 
@@ -126,6 +149,12 @@ function App() {
 
       setResultType(operation);
       setResponse(data);
+      const timestamp = new Date().toISOString();
+      const entry = {
+        id: `${timestamp}-${Math.random().toString(36).slice(2)}`,
+        timestamp, operation, language, context, code, response: data,
+      };
+      setHistory(previous => [entry, ...previous].slice(0, HISTORY_LIMIT));
     } catch (err) {
       setError(
         err.message ||
@@ -174,6 +203,14 @@ function App() {
         </p>
       </header>
 
+      <div className="workspace-layout">
+      <AnalysisHistory
+        entries={history}
+        onOpen={openHistory}
+        onClear={() => setHistory([])}
+        loading={loading}
+        storageWarning={storageWarning}
+      />
       <main className="container">
         <section className="card" id="operations">
           <div className="card-header">
@@ -323,6 +360,7 @@ function App() {
           </section>
         )}
       </main>
+      </div>
 
       <footer className="footer">
         <div className="footer-inner">

@@ -1,3 +1,6 @@
+import React, { useCallback, useRef, useState } from 'react';
+import './App.css';
+import { ToastContainer } from './components/Toast';
 import React, { useRef, useState } from 'react';
 import React, { useEffect, useState } from 'react';
 import React, { useEffect, useRef, useState } from 'react';
@@ -137,6 +140,17 @@ function App() {
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [toasts, setToasts] = useState([]);
+  const nextToastId = useRef(1);
+
+  const dismissToast = useCallback((id) => {
+    setToasts((prev) => prev.filter((toast) => toast.id !== id));
+  }, []);
+
+  const showToast = useCallback((message, type = 'info', duration = 2500) => {
+    const id = nextToastId.current++;
+    setToasts((prev) => [...prev.slice(-3), { id, message, type, duration }]);
+  }, []);
   const [copiedBlockIndex, setCopiedBlockIndex] = useState(null);
   const copyBlockTimerRef = useRef(null);
 
@@ -320,6 +334,8 @@ function App() {
   const handleLoadSample = () => {
     setCode(SAMPLE_SNIPPETS[language] || SAMPLE_SNIPPETS.python);
     setError('');
+    const langLabel = language.charAt(0).toUpperCase() + language.slice(1);
+    showToast(`${langLabel} sample snippet loaded.`, 'info');
     if (language === 'python') {
       setCode(SAMPLE_SNIPPETS.python);
       return;
@@ -433,6 +449,9 @@ function App() {
   const runAnalysis = useCallback(async ({ code, language, operation, context, framework }, controller = new AbortController()) => {
   const handleAnalyze = useCallback(async () => {
     if (!code.trim()) {
+      const msg = 'Please paste or load a code snippet before running DevFabric.';
+      setError(msg);
+      showToast(msg, 'error');
       setError('Paste some code or load a sample first.');
       cancelInFlightRequest();
       setError('Please paste or load a code snippet before running DevFabric.');
@@ -628,6 +647,11 @@ function App() {
         setResponse(data);
       }
     } catch (err) {
+      const msg =
+        err.message ||
+        'Unable to reach the DevFabric API. Make sure the backend server is running.';
+      setError(msg);
+      showToast(msg, 'error');
       if (
         err?.name === 'AbortError' ||
         controller.signal.aborted ||
@@ -750,6 +774,8 @@ function App() {
       await navigator.clipboard.writeText(text);
       resetCopied();
       setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+      showToast('Output copied to clipboard.', 'success');
       copyTimeoutRef.current = setTimeout(() => {
         setCopied(false);
         copyTimeoutRef.current = null;
@@ -772,7 +798,9 @@ function App() {
         copyBlockTimerRef.current = null;
       }, 2000);
     } catch {
-      setError('Could not copy output to clipboard in this browser context.');
+      const msg = 'Could not copy output to clipboard in this browser context.';
+      setError(msg);
+      showToast(msg, 'error');
     }
   const handleDownloadMarkdown = () => {
     if (!response) return;
@@ -1620,6 +1648,7 @@ function App() {
           </div>
         </div>
       </footer>
+      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
 }

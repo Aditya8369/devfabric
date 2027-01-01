@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import './App.css';
+import QuickStart from './QuickStart';
 
 const SAMPLE_SNIPPETS = {
   python: `def fetch_user_scores(users=[]):
@@ -172,6 +173,7 @@ function App() {
           Open-source AI-powered Developer Experience Platform for code understanding,
           debugging, automated test generation, and code quality checks.
         </p>
+        <QuickStart />
       </header>
 
       <main className="container">

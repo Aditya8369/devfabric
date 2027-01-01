@@ -47,16 +47,22 @@ const OPERATIONS = [
   {
     id: 'explain',
     label: 'Explain Code',
+    description: 'Walk through how it works and get cleanup ideas',
+    endpoint: '/api/ai/explain',
     description: 'Break down structure, logic, and quality suggestions',
   },
   {
     id: 'generate-tests',
     label: 'Generate Tests',
+    description: 'Draft unit tests and edge cases for your functions',
+    endpoint: '/api/ai/generate-tests',
     description: 'Create unit test stubs and edge-case templates',
   },
   {
     id: 'debug',
     label: 'Find Bugs',
+    description: 'Spot syntax errors, common mistakes, and risky patterns',
+    endpoint: '/api/ai/debug',
     description: 'Detect syntax errors, pitfalls, and anti-patterns',
   },
 ];
@@ -416,6 +422,7 @@ function App() {
   const runAnalysis = useCallback(async ({ code, language, operation, context, framework }, controller = new AbortController()) => {
   const handleAnalyze = useCallback(async () => {
     if (!code.trim()) {
+      setError('Paste some code or load a sample first.');
       cancelInFlightRequest();
       setError('Please paste or load a code snippet before running DevFabric.');
       return;
@@ -574,7 +581,7 @@ function App() {
             ? data.detail
             : Array.isArray(data?.detail)
               ? data.detail.map((d) => d.msg).join('; ')
-              : `Request failed with status ${res.status}`;
+              : `Something went wrong (status ${res.status}).`;
         throw new Error(detail);
       }
 
@@ -615,7 +622,7 @@ function App() {
       if (streaming && operation === 'explain') setResponse(null);
       setError(
         err.message ||
-          'Unable to reach the DevFabric API. Make sure the backend server is running.'
+          "Couldn't reach the DevFabric server. Check that the backend is running."
       );
     } finally {
       if (preserveResponse) {
@@ -732,7 +739,7 @@ function App() {
         copyTimeoutRef.current = null;
       }, 2000);
     } catch {
-      setError('Could not copy output to clipboard in this browser context.');
+      setError("Couldn't copy to your clipboard. Try selecting the text manually.");
     }
   };
 
@@ -763,6 +770,8 @@ function App() {
     result?.data?.metadata?.provider === 'openai-compatible'
       ? `LLM: ${result.data.metadata.model || 'OpenAI-compatible'}`
     response?.metadata?.provider === 'openai-compatible'
+      ? `Model: ${response.metadata.model || 'OpenAI-compatible'}`
+      : 'Local analyzer';
       ? `LLM: ${response.metadata.model || 'OpenAI-compatible'}`
   const isOpenAIProvider = response?.metadata?.provider === 'openai-compatible';
   const fallbackDetail = !isOpenAIProvider
@@ -816,8 +825,7 @@ function App() {
         </picture>
         <h1>DevFabric</h1>
         <p className="subtitle">
-          Open-source AI-powered Developer Experience Platform for code understanding,
-          debugging, automated test generation, and code quality checks.
+          Paste a snippet to see how it works, catch bugs early, or draft unit tests.
         </p>
         <QuickStart />
         <KeyboardShortcuts />
@@ -849,6 +857,7 @@ function App() {
         <section className="card" id="operations" tabIndex={-1} aria-label="Choose operation">
         <section className="card shadow-md" id="operations">
           <div className="card-header">
+            <h2>1. What do you want to do?</h2>
             <h2 id="operations-heading">1. Choose Operation</h2>
           </div>
           <div className="op-grid" role="radiogroup" aria-label="Analysis operation">
@@ -889,6 +898,7 @@ function App() {
         <section className="card" aria-labelledby="source-heading">
         <section className="card shadow-md">
           <div className="card-header">
+            <h2>2. Add your code</h2>
             <h2 id="source-heading">2. Source Code</h2>
             <div className="controls">
               <select
@@ -932,7 +942,7 @@ function App() {
                 </select>
               )}
               <button type="button" className="btn-secondary" onClick={handleLoadSample}>
-                Load Sample
+                Load sample
               </button>
               <button type="button" className="btn-secondary" onClick={handleClear}>
                 Clear
@@ -944,6 +954,8 @@ function App() {
             className="transition-interactive"
             aria-label="Code to analyze"
             value={code}
+            onChange={(e) => setCode(e.target.value)}
+            placeholder="Paste your code here..."
             onChange={handleCodeChange}
             onChange={(e) => { setCode(e.target.value); setExampleId(''); }}
             placeholder="Paste your source code here..."
@@ -965,12 +977,14 @@ function App() {
 
           {operation !== 'generate-tests' && (
             <div className="context-row">
-              <label htmlFor="context-input">Optional context</label>
+              <label htmlFor="context-input">Extra context (optional)</label>
               <input
                 className="transition-interactive"
                 id="context-input"
                 type="text"
                 value={context}
+                onChange={(e) => setContext(e.target.value)}
+                placeholder="e.g., FastAPI endpoint, looking for edge cases, or performance review..."
                 onChange={handleContextChange}
                 placeholder="e.g., FastAPI route handler, homework helper, performance review..."
               />
@@ -1021,6 +1035,7 @@ function App() {
               onClick={handleAnalyze}
               disabled={loading}
             >
+              {loading ? 'Working on it...' : selectedOp.label}
               {loading ? 'Analyzing...' : refreshing ? 'Refreshing...' : `Run ${selectedOp.label}`}
             </button>
             <ShortcutTooltip id="analyze-shortcut-tip" text={`Run with ${ANALYZE_SHORTCUT}`}>
@@ -1259,6 +1274,8 @@ function App() {
                   {downloaded ? 'Downloaded!' : 'Download Markdown'}
                 </button>
               </div>
+              <button type="button" className="btn-secondary" onClick={handleCopy}>
+                {copied ? 'Copied!' : 'Copy'}
               <button type="button" className="btn-secondary transition-interactive hover-press" onClick={handleCopy}>
                 {copied ? 'Copied!' : 'Copy Output'}
               </button>
@@ -1278,7 +1295,7 @@ function App() {
                 <ResultsComparison before={analyzedCode} after={response.revised_code} />
                 {Array.isArray(response.suggestions) && response.suggestions.length > 0 && (
                   <div className="suggestions">
-                    <h3>Code Quality Suggestions</h3>
+                    <h3>Ways to improve it</h3>
                     <ul>
                       {result.data.suggestions.map((suggestion, index) => (
                         <li key={index}>{suggestion}</li>
@@ -1292,6 +1309,8 @@ function App() {
             {result.operation === 'generate-tests' && (
               <>
                 <p className="result-meta">
+                  Generated <strong>{response.count}</strong> {response.framework}{' '}
+                  {response.count === 1 ? 'test' : 'tests'} for {response.language}.
                   Generated <strong>{result.data.count}</strong> {result.data.framework} test block(s)
                   for {result.data.language}.
                 </p>
@@ -1307,7 +1326,7 @@ function App() {
               <>
                 {result.data.count === 0 ? (
                   <div className="alert-success">
-                    No obvious static bugs or anti-patterns detected.
+                    Looks clean — no obvious bugs or issues found.
                   </div>
                 ) : (
                   <div className="issue-list">
@@ -1481,7 +1500,7 @@ function App() {
                     target="_blank"
                     rel="noopener noreferrer"
                   >
-                    GitHub repository
+                    GitHub
                   </a>
                 </li>
                 <li>
@@ -1492,6 +1511,7 @@ function App() {
                     target="_blank"
                     rel="noopener noreferrer"
                   >
+                    Contribute
                     Contributing Guide
                   </a>
                 </li>
@@ -1512,6 +1532,13 @@ function App() {
               <h2>Resources</h2>
               <ul>
                 <li>
+                  <a href="/docs" target="_blank" rel="noopener noreferrer">
+                    API docs
+                  </a>
+                </li>
+                <li>
+                  <a href="/api/health" target="_blank" rel="noopener noreferrer">
+                    API status
                   <a className="transition-interactive interactive-link" href="/docs" target="_blank" rel="noopener noreferrer">
                     API documentation
                   </a>

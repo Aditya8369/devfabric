@@ -137,6 +137,16 @@ function App() {
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [copiedBlockIndex, setCopiedBlockIndex] = useState(null);
+  const copyBlockTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyBlockTimerRef.current) {
+        clearTimeout(copyBlockTimerRef.current);
+      }
+    };
+  }, []);
   const sampleRequest = useRef(0);
   const [useBackgroundJob, setUseBackgroundJob] = useState(false);
   const [activeJob, setActiveJob] = useState(null);
@@ -291,6 +301,7 @@ function App() {
     cancelInFlightRequest();
     setLanguage(nextLang);
     setError('');
+    setCopiedBlockIndex(null);
   };
 
   const handleLoadSample = async () => {
@@ -463,6 +474,11 @@ function App() {
     sourceLineRefs.current = {};
     findingButtonRefs.current = [];
     setCopied(false);
+    setCopiedBlockIndex(null);
+    if (copyBlockTimerRef.current) {
+      clearTimeout(copyBlockTimerRef.current);
+      copyBlockTimerRef.current = null;
+    }
     setDownloaded(false);
 
     const payload =
@@ -743,6 +759,21 @@ function App() {
     }
   };
 
+  const handleCopyBlock = async (testCode, index) => {
+    if (!testCode) return;
+    try {
+      await navigator.clipboard.writeText(testCode);
+      if (copyBlockTimerRef.current) {
+        clearTimeout(copyBlockTimerRef.current);
+      }
+      setCopiedBlockIndex(index);
+      copyBlockTimerRef.current = setTimeout(() => {
+        setCopiedBlockIndex(null);
+        copyBlockTimerRef.current = null;
+      }, 2000);
+    } catch {
+      setError('Could not copy output to clipboard in this browser context.');
+    }
   const handleDownloadMarkdown = () => {
     if (!response) return;
     const activeOpId = resultType || operation;
@@ -1314,6 +1345,22 @@ function App() {
                   Generated <strong>{result.data.count}</strong> {result.data.framework} test block(s)
                   for {result.data.language}.
                 </p>
+                {(response.tests || []).map((testCode, index) => (
+                  <div className="test-block" key={index}>
+                    <button
+                      type="button"
+                      className={`btn-copy-block${copiedBlockIndex === index ? ' copied' : ''}`}
+                      onClick={() => handleCopyBlock(testCode, index)}
+                      aria-label={
+                        copiedBlockIndex === index
+                          ? `Copied test block ${index + 1}`
+                          : `Copy test block ${index + 1}`
+                      }
+                    >
+                      {copiedBlockIndex === index ? 'Copied' : 'Copy'}
+                    </button>
+                    <pre className="output-block">{testCode}</pre>
+                  </div>
                 {(result.data.tests || []).map((testCode, index) => (
                   <pre className="output-block" key={index}>
                     {testCode}

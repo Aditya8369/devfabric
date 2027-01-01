@@ -5,7 +5,7 @@ All tests run deterministically without external credentials or network access.
 
 from fastapi.testclient import TestClient
 
-from backend.app import app
+from app import app
 
 client = TestClient(app)
 
@@ -107,3 +107,65 @@ def test_debug_javascript_loose_equality():
     assert response.status_code == 200
     data = response.json()
     assert data["count"] >= 2
+
+
+def test_capabilities_endpoint_matches_validation_and_routes():
+    response = client.get("/api/ai/capabilities")
+    assert response.status_code == 200
+    data = response.json()
+
+    assert data["languages"] == ["python", "javascript", "typescript"]
+    assert set(data["test_frameworks"].keys()) == set(data["languages"])
+    assert data["max_code_length"] > 0
+
+    operation_ids = {op["id"] for op in data["operations"]}
+    assert operation_ids == {"explain", "generate-tests", "debug"}
+
+    root_endpoints = client.get("/").json()["endpoints"]
+    assert root_endpoints["capabilities"] == "/api/ai/capabilities"
+    for op in data["operations"]:
+        assert op["method"] == "POST"
+        assert op["endpoint"] in root_endpoints.values()
+
+
+def test_validation_accepts_all_reported_capabilities():
+    caps = client.get("/api/ai/capabilities").json()
+    sample_code = "def ok():\n    return 1\n"
+
+    for lang in caps["languages"]:
+        explain_res = client.post(
+            "/api/ai/explain",
+            json={"code": sample_code, "language": lang},
+        )
+        assert explain_res.status_code == 200
+
+        for framework in caps["test_frameworks"][lang]:
+            test_res = client.post(
+                "/api/ai/generate-tests",
+                json={"code": sample_code, "language": lang, "framework": framework},
+            )
+            assert test_res.status_code == 200
+            assert test_res.json()["framework"] == framework
+
+
+def test_validation_rejects_unsupported_language_and_framework():
+    bad_lang = client.post(
+        "/api/ai/explain",
+        json={"code": "print(1)", "language": "ruby"},
+    )
+    assert bad_lang.status_code == 422
+
+    bad_framework = client.post(
+        "/api/ai/generate-tests",
+        json={"code": "def f(): return 1", "language": "python", "framework": "jest"},
+    )
+    assert bad_framework.status_code == 422
+
+
+def test_generate_tests_defaults_framework_by_language():
+    res = client.post(
+        "/api/ai/generate-tests",
+        json={"code": "function add(a, b) { return a + b; }", "language": "javascript"},
+    )
+    assert res.status_code == 200
+    assert res.json()["framework"] == "jest"

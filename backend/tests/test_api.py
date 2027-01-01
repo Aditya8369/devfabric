@@ -266,3 +266,32 @@ export const π = (x) => x;
     elapsed = time.monotonic() - start
     assert perf_res.status_code == 200
     assert elapsed < 1.0
+
+
+def test_generate_tests_handles_grouped_arrows_regex_quotes_and_unfinished_annotations():
+    import time
+
+    code = """
+export const grouped = ((x) => x);
+export const
+splitDecl = () => 1;
+const quote = /'/;
+function afterRegex() { return 1; }
+"""
+    response = client.post(
+        "/api/ai/generate-tests",
+        json={"code": code, "language": "javascript", "framework": "jest"},
+    )
+    assert response.status_code == 200
+    joined = "\n".join(response.json()["tests"])
+    for target in ("grouped", "splitDecl", "afterRegex"):
+        assert f"describe('{target}'" in joined
+
+    for bad_input in ("const a:\n" * 1000, "const a = (): T\n" * 1000):
+        start = time.monotonic()
+        res = client.post(
+            "/api/ai/generate-tests",
+            json={"code": bad_input, "language": "typescript", "framework": "vitest"},
+        )
+        assert res.status_code == 200
+        assert (time.monotonic() - start) < 1.0

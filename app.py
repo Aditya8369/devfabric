@@ -540,60 +540,79 @@ def _skip_ws(code: str, idx: int) -> int:
     return idx
 
 
-_JS_IDENT = r"(?:[^\W\d]|\$)[\w$]*"
-_JS_IDENT_RE = re.compile(_JS_IDENT)
+_JS_IDENT_RE = re.compile(r"(?:[^\W\d]|\$)[\w$]*")
+_JS_FUNCTION_RE = re.compile(r"(async\s+)?\bfunction\b(?:\s*\*\s*|\s+)((?:[^\W\d]|\$)[\w$]*)")
+_JS_DECL_RE = re.compile(
+    r"(?:^|[;\n{}])[ \t]*(?:(?:export\s+)?(?:const|let|var)\s+((?:[^\W\d]|\$)[\w$]*)|(?:module\.)?exports\.((?:[^\W\d]|\$)[\w$]*))"
+)
 
 
-def _is_arrow_function_rhs(code: str, idx: int) -> tuple[bool, bool]:
-    """Return ``(is_arrow, is_async)`` if ``code[idx:]`` starts an arrow-function expression."""
-    n = len(code)
-    idx = _skip_ws(code, idx)
-    is_async = False
-
-    if code.startswith("async", idx) and (idx + 5 == n or not (code[idx + 5].isalnum() or code[idx + 5] in "_$")):
-        after_async = _skip_ws(code, idx + 5)
-        if not code.startswith("=>", after_async):
-            is_async = True
-            idx = after_async
-
-    if idx < n and code[idx] == "<":
-        idx = _skip_balanced(code, idx, "<", ">")
-        if idx == -1:
-            return False, False
-        idx = _skip_ws(code, idx)
-
-    if idx < n and code[idx] == "(":
-        idx = _skip_balanced(code, idx, "(", ")")
-        if idx == -1:
-            return False, False
-        idx = _skip_ws(code, idx)
-        if idx < n and code[idx] == ":":
+def _is_arrow_function_rhs(code: str, idx: int, limit: int | None = None) -> tuple[bool, bool]:
+    """Return ``(is_arrow, is_async)`` if ``code[idx:limit]`` starts an arrow-function expression."""
+    n = len(code) if limit is None else min(limit, len(code))
+    while True:
+        while idx < n and code[idx].isspace():
             idx += 1
-            depth = 0
-            while idx < n:
-                ch = code[idx]
-                if ch in "({[<":
-                    depth += 1
-                elif ch in ")}]>":
-                    if ch == ">" and idx > 0 and code[idx - 1] == "=":
-                        pass
-                    elif depth > 0:
-                        depth -= 1
-                elif depth == 0:
-                    if code.startswith("=>", idx):
-                        return True, is_async
-                    if ch == ";":
-                        return False, False
+        is_async = False
+
+        if code.startswith("async", idx) and (idx + 5 == n or not (code[idx + 5].isalnum() or code[idx + 5] in "_$")):
+            after_async = idx + 5
+            while after_async < n and code[after_async].isspace():
+                after_async += 1
+            if not code.startswith("=>", after_async):
+                is_async = True
+                idx = after_async
+
+        if idx < n and code[idx] == "<":
+            idx = _skip_balanced(code[:n], idx, "<", ">")
+            if idx == -1:
+                return False, False
+            while idx < n and code[idx].isspace():
                 idx += 1
+
+        if idx < n and code[idx] == "(":
+            close_idx = _skip_balanced(code[:n], idx, "(", ")")
+            if close_idx == -1:
+                return False, False
+            after_paren = close_idx
+            while after_paren < n and code[after_paren].isspace():
+                after_paren += 1
+            if code.startswith("=>", after_paren):
+                return True, is_async
+            if after_paren < n and code[after_paren] == ":":
+                scan = after_paren + 1
+                depth = 0
+                while scan < n:
+                    ch = code[scan]
+                    if ch in "({[<":
+                        depth += 1
+                    elif ch in ")}]>":
+                        if ch == ">" and scan > 0 and code[scan - 1] == "=":
+                            pass
+                        elif depth > 0:
+                            depth -= 1
+                    elif depth == 0:
+                        if code.startswith("=>", scan):
+                            return True, is_async
+                        if ch == ";":
+                            return False, False
+                    scan += 1
+                return False, False
+            # Unwrap grouping parentheses such as ((x) => x) or (async (x) => x)
+            if not is_async:
+                idx += 1
+                n = close_idx - 1
+                continue
             return False, False
-        return code.startswith("=>", idx), is_async
 
-    ident_match = _JS_IDENT_RE.match(code, idx)
-    if ident_match:
-        idx = _skip_ws(code, ident_match.end())
-        return code.startswith("=>", idx), is_async
+        ident_match = _JS_IDENT_RE.match(code, idx, n)
+        if ident_match:
+            after_ident = ident_match.end()
+            while after_ident < n and code[after_ident].isspace():
+                after_ident += 1
+            return code.startswith("=>", after_ident), is_async
 
-    return False, False
+        return False, False
 
 
 def _discover_js_ts_functions(
@@ -605,26 +624,25 @@ def _discover_js_ts_functions(
     ranges = class_ranges or []
     matches: list[tuple[int, str, bool]] = []
 
-    for m in re.finditer(rf"(async\s+)?\bfunction\b(?:\s*\*\s*|\s+)({_JS_IDENT})", masked):
+    for m in _JS_FUNCTION_RE.finditer(masked):
         pos = m.start(2)
         if any(start <= pos < end for start, end in ranges):
             continue
         matches.append((pos, m.group(2), bool(m.group(1))))
 
-    decl_pattern = re.compile(
-        rf"(?:^|[;\n{{}}])[ \t]*(?:(?:export[ \t]+)?(?:const|let|var)[ \t]+({_JS_IDENT})|(?:module\.)?exports\.({_JS_IDENT}))"
-    )
+    decl_matches = list(_JS_DECL_RE.finditer(masked))
     n = len(masked)
-    for m in decl_pattern.finditer(masked):
+    for idx, m in enumerate(decl_matches):
         decl_pos = m.start(1) if m.group(1) is not None else m.start(2)
         if any(start <= decl_pos < end for start, end in ranges):
             continue
         name = m.group(1) or m.group(2)
+        scan_limit = decl_matches[idx + 1].start() if idx + 1 < len(decl_matches) else n
         pos = _skip_ws(masked, m.end())
-        if pos < n and masked[pos] == ":":
+        if pos < scan_limit and masked[pos] == ":":
             pos += 1
             depth = 0
-            while pos < n:
+            while pos < scan_limit:
                 ch = masked[pos]
                 if ch in "({[<":
                     depth += 1
@@ -637,11 +655,16 @@ def _discover_js_ts_functions(
                     if ch == "=" and not masked.startswith("=>", pos) and not masked.startswith("==", pos):
                         break
                     if ch == ";":
-                        pos = n
+                        pos = scan_limit
                         break
                 pos += 1
-        if pos < n and masked[pos] == "=" and not masked.startswith("=>", pos) and not masked.startswith("==", pos):
-            is_arrow, is_async = _is_arrow_function_rhs(masked, pos + 1)
+        if (
+            pos < scan_limit
+            and masked[pos] == "="
+            and not masked.startswith("=>", pos)
+            and not masked.startswith("==", pos)
+        ):
+            is_arrow, is_async = _is_arrow_function_rhs(masked, pos + 1, limit=scan_limit)
             if is_arrow:
                 matches.append((decl_pos, name, is_async))
 
@@ -735,8 +758,41 @@ def analyze_snippet(
     return analysis, suggestions, metadata
 
 
+def _is_js_regex_start(code: str, slash_idx: int) -> bool:
+    """Return True if ``code[slash_idx] == '/'`` starts a regex literal rather than division."""
+    j = slash_idx - 1
+    while j >= 0 and code[j].isspace():
+        j -= 1
+    if j < 0:
+        return True
+    if code[j] in "(=[,;:!?&|~^+-*%<>{}\n":
+        return True
+    if code[j].isalnum() or code[j] in "_$":
+        end = j + 1
+        while j >= 0 and (code[j].isalnum() or code[j] in "_$"):
+            j -= 1
+        word = code[j + 1 : end]
+        return word in {
+            "return",
+            "case",
+            "throw",
+            "yield",
+            "await",
+            "typeof",
+            "void",
+            "delete",
+            "in",
+            "instanceof",
+            "of",
+            "new",
+            "else",
+            "do",
+        }
+    return False
+
+
 def _mask_js_ts_comments_and_strings(code: str) -> str:
-    """Replace JS/TS comments and string literals with spaces while preserving offsets."""
+    """Replace JS/TS comments, regex literals, and string literals with spaces while preserving offsets."""
     chars = list(code)
     n = len(code)
     i = 0
@@ -781,6 +837,29 @@ def _mask_js_ts_comments_and_strings(code: str) -> str:
                     chars[i] = " "
                 i += 1
                 if c == quote:
+                    break
+            continue
+        if ch == "/" and nxt not in ("/", "*") and _is_js_regex_start(code, i):
+            chars[i] = " "
+            i += 1
+            in_class = False
+            while i < n:
+                c = code[i]
+                if c == "\n":
+                    break
+                if c == "\\":
+                    chars[i] = " "
+                    if i + 1 < n and code[i + 1] != "\n":
+                        chars[i + 1] = " "
+                    i += 2
+                    continue
+                if c == "[":
+                    in_class = True
+                elif c == "]":
+                    in_class = False
+                chars[i] = " "
+                i += 1
+                if c == "/" and not in_class:
                     break
             continue
         i += 1

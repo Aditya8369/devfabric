@@ -107,3 +107,104 @@ def test_debug_javascript_loose_equality():
     assert response.status_code == 200
     data = response.json()
     assert data["count"] >= 2
+
+
+def test_debug_can_disable_selected_python_rules():
+    code = (
+        "def bad(items=[]):\n"
+        "    print(items)\n"
+        "    if items == None:\n"
+        "        return 1\n"
+        "    return 0\n"
+    )
+    response = client.post(
+        "/api/ai/debug",
+        json={
+            "code": code,
+            "query": "debug",
+            "language": "python",
+            "disabled_rules": [" Print-Call ", "print-call", "none-comparison"],
+        },
+    )
+    assert response.status_code == 200
+    data = response.json()
+    rules = {item["rule"] for item in data["details"]}
+    assert "mutable-default" in rules
+    assert "print-call" not in rules
+    assert "none-comparison" not in rules
+    assert data["metadata"]["disabled_rules"] == ["print-call", "none-comparison"]
+
+
+def test_debug_can_disable_selected_javascript_rules():
+    code = "if (x == 1) { console.log('hi'); eval('1+1'); }"
+    response = client.post(
+        "/api/ai/debug",
+        json={
+            "code": code,
+            "query": "debug",
+            "language": "javascript",
+            "disabled_rules": ["console-log", "loose-equality"],
+        },
+    )
+    assert response.status_code == 200
+    data = response.json()
+    rules = [item["rule"] for item in data["details"]]
+    assert rules == ["eval-exec"]
+
+
+def test_explain_can_disable_selected_suggestion_rules():
+    code = "def greet(name):\n    print(name)\n"
+    response = client.post(
+        "/api/ai/explain",
+        json={
+            "code": code,
+            "query": "explain",
+            "language": "python",
+            "disabled_rules": [
+                "missing-type-hints",
+                "missing-docstrings",
+                "missing-error-handling",
+                "print-call",
+            ],
+        },
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["suggestions"] == [
+        "Structure looks clean! Consider adding unit tests covering edge cases."
+    ]
+    assert data["metadata"]["disabled_rules"] == [
+        "missing-type-hints",
+        "missing-docstrings",
+        "missing-error-handling",
+        "print-call",
+    ]
+
+
+def test_rejects_unknown_local_analysis_rule():
+    response = client.post(
+        "/api/ai/debug",
+        json={
+            "code": "x = 1",
+            "query": "debug",
+            "language": "python",
+            "disabled_rules": ["non-existent-rule"],
+        },
+    )
+    assert response.status_code == 422
+    detail_text = str(response.json()["detail"])
+    assert "non-existent-rule" in detail_text
+    assert "Supported rules:" in detail_text
+
+
+def test_rejects_empty_local_analysis_rule():
+    response = client.post(
+        "/api/ai/explain",
+        json={
+            "code": "x = 1",
+            "query": "explain",
+            "language": "python",
+            "disabled_rules": ["   "],
+        },
+    )
+    assert response.status_code == 422

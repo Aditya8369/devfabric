@@ -136,6 +136,25 @@ Open `http://localhost:3000` to use DevFabric. The API runs at `http://127.0.0.1
 
 The API accepts Python, JavaScript, and TypeScript code. See `/docs` for request and response schemas.
 
+### Configurable local analysis rules
+
+`/api/ai/explain` and `/api/ai/debug` accept an optional `disabled_rules` list of rule identifiers to opt out of specific local analyzer checks while keeping all rules enabled by default. Passing an unknown rule identifier returns a `422` validation error.
+
+Supported rule identifiers:
+- `bare-except`: Bare `except:` clauses in Python
+- `silent-except`: `except` blocks that silently ignore errors with `pass`
+- `mutable-default`: Mutable default arguments (`list`, `dict`, `set`) in Python functions
+- `eval-exec`: `eval()` and `exec()` calls
+- `print-call`: `print()` calls in Python when `logging` is not used
+- `none-comparison`: `== None` and `!= None` comparisons in Python
+- `loose-equality`: Loose equality (`==`) in JavaScript/TypeScript
+- `console-log`: `console.log()` calls in JavaScript/TypeScript
+- `missing-type-hints`: Missing type hints in Python functions
+- `missing-docstrings`: Missing docstrings in Python functions and classes
+- `long-function`: Python functions longer than 30 lines
+- `missing-error-handling`: Missing `try`/`except` or `try`/`catch` error handling
+- `var-declaration`: Use of `var` instead of `const` or `let` in JavaScript/TypeScript
+
 ## Optional backend environment variables
 
 | Variable | Default | Purpose |

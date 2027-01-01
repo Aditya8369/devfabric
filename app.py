@@ -38,6 +38,22 @@ CORS_ORIGINS = ["*"] if _raw_cors == "*" else [o.strip() for o in _raw_cors.spli
 
 MAX_CODE_LENGTH = 50_000
 
+LOCAL_ANALYSIS_RULES: dict[str, str] = {
+    "bare-except": "Flag bare `except:` clauses in Python.",
+    "silent-except": "Flag `except` blocks that silently ignore errors with `pass`.",
+    "mutable-default": "Flag mutable default arguments (`list`, `dict`, `set`) in Python functions.",
+    "eval-exec": "Flag `eval()` and `exec()` calls.",
+    "print-call": "Flag `print()` calls in Python when `logging` is not used.",
+    "none-comparison": "Flag `== None` and `!= None` comparisons in Python.",
+    "loose-equality": "Flag loose equality (`==`) in JavaScript/TypeScript.",
+    "console-log": "Flag `console.log()` calls in JavaScript/TypeScript.",
+    "missing-type-hints": "Suggest adding type hints to Python functions.",
+    "missing-docstrings": "Suggest adding docstrings to Python functions and classes.",
+    "long-function": "Suggest splitting Python functions longer than 30 lines.",
+    "missing-error-handling": "Suggest adding error handling (`try`/`except` or `try`/`catch`).",
+    "var-declaration": "Suggest using `const` or `let` instead of `var` in JavaScript/TypeScript.",
+}
+
 
 # --- Pydantic Models ---
 class CodeQuery(BaseModel):
@@ -47,6 +63,10 @@ class CodeQuery(BaseModel):
     query: str = Field("explain", description="What to do with the code")
     context: str = Field("", description="Optional project or task context")
     language: str = Field("python", description="Programming language (python, javascript, typescript)")
+    disabled_rules: list[str] = Field(
+        default_factory=list,
+        description="Optional list of local analysis rule identifiers to skip.",
+    )
 
     @field_validator("code")
     @classmethod
@@ -56,6 +76,27 @@ class CodeQuery(BaseModel):
         if len(value) > MAX_CODE_LENGTH:
             raise ValueError(f"Source code exceeds maximum length of {MAX_CODE_LENGTH} characters.")
         return value
+
+    @field_validator("disabled_rules")
+    @classmethod
+    def validate_disabled_rules(cls, value: list[str]) -> list[str]:
+        normalized: list[str] = []
+        unknown: list[str] = []
+        for raw_rule in value:
+            rule = raw_rule.strip().lower()
+            if not rule:
+                raise ValueError("Rule identifiers in `disabled_rules` must not be empty.")
+            if rule not in LOCAL_ANALYSIS_RULES:
+                unknown.append(raw_rule)
+            elif rule not in normalized:
+                normalized.append(rule)
+        if unknown:
+            supported = ", ".join(sorted(LOCAL_ANALYSIS_RULES))
+            raise ValueError(
+                f"Unknown local analysis rule(s): {', '.join(unknown)}. "
+                f"Supported rules: {supported}."
+            )
+        return normalized
 
 
 class AIResponse(BaseModel):
@@ -101,6 +142,7 @@ class DebugIssue(BaseModel):
     message: str = Field(..., description="Description of the potential issue")
     line: Optional[int] = Field(None, description="1-indexed line number if available")
     suggestion: str = Field("", description="Recommended fix or debugging step")
+    rule: Optional[str] = Field(None, description="Local analysis rule identifier if applicable")
 
 
 class DebugResponse(BaseModel):
@@ -172,11 +214,14 @@ async def explain_code(query: CodeQuery):
             query=query.query,
             context=query.context,
             language=query.language.lower(),
+            disabled_rules=query.disabled_rules,
         )
         metadata["query_type"] = query.query
         metadata["language"] = query.language.lower()
         metadata["code_length"] = len(query.code)
         metadata["line_count"] = len(query.code.splitlines())
+        if query.disabled_rules:
+            metadata["disabled_rules"] = query.disabled_rules
 
         return AIResponse(
             analysis=analysis,
@@ -216,7 +261,13 @@ async def debug_code(query: CodeQuery):
     """Analyze code for potential bugs, anti-patterns, and syntax errors."""
     try:
         language = query.language.lower()
-        details, metadata = find_bugs(query.code, query.query, query.context, language)
+        details, metadata = find_bugs(
+            query.code,
+            query.query,
+            query.context,
+            language,
+            disabled_rules=query.disabled_rules,
+        )
         issues = [
             f"[{item.severity.upper()}]"
             + (f" (Line {item.line})" if item.line else "")
@@ -226,6 +277,8 @@ async def debug_code(query: CodeQuery):
         ]
         metadata["language"] = language
         metadata["code_length"] = len(query.code)
+        if query.disabled_rules:
+            metadata["disabled_rules"] = query.disabled_rules
 
         return DebugResponse(
             issues=issues,
@@ -286,43 +339,52 @@ def _call_llm_provider(prompt: str) -> tuple[Optional[str], Optional[str]]:
 
 
 # --- Local Static Analyzers ---
-def _build_python_suggestions(code: str, tree: ast.AST) -> list[str]:
+def _build_python_suggestions(
+    code: str,
+    tree: ast.AST,
+    disabled_rules: Optional[set[str]] = None,
+) -> list[str]:
     """Generate practical code-quality suggestions from a Python AST."""
+    disabled = disabled_rules or set()
     suggestions: list[str] = []
     functions = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
     classes = [n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)]
 
-    missing_type_hints = [
-        fn.name
-        for fn in functions
-        if fn.returns is None or any(arg.annotation is None for arg in fn.args.args if arg.arg != "self")
-    ]
-    if missing_type_hints:
-        suggestions.append(
-            f"Add type hints to improve readability and static checks: {', '.join(missing_type_hints[:5])}."
-        )
+    if "missing-type-hints" not in disabled:
+        missing_type_hints = [
+            fn.name
+            for fn in functions
+            if fn.returns is None or any(arg.annotation is None for arg in fn.args.args if arg.arg != "self")
+        ]
+        if missing_type_hints:
+            suggestions.append(
+                f"Add type hints to improve readability and static checks: {', '.join(missing_type_hints[:5])}."
+            )
 
-    missing_docstrings = [node.name for node in [*functions, *classes] if ast.get_docstring(node) is None]
-    if missing_docstrings:
-        suggestions.append(
-            f"Add docstrings for clearer API documentation: {', '.join(missing_docstrings[:5])}."
-        )
+    if "missing-docstrings" not in disabled:
+        missing_docstrings = [node.name for node in [*functions, *classes] if ast.get_docstring(node) is None]
+        if missing_docstrings:
+            suggestions.append(
+                f"Add docstrings for clearer API documentation: {', '.join(missing_docstrings[:5])}."
+            )
 
-    long_functions = [
-        fn.name
-        for fn in functions
-        if getattr(fn, "end_lineno", fn.lineno) - fn.lineno > 30
-    ]
-    if long_functions:
-        suggestions.append(
-            f"Consider breaking down longer functions into smaller helpers: {', '.join(long_functions[:5])}."
-        )
+    if "long-function" not in disabled:
+        long_functions = [
+            fn.name
+            for fn in functions
+            if getattr(fn, "end_lineno", fn.lineno) - fn.lineno > 30
+        ]
+        if long_functions:
+            suggestions.append(
+                f"Consider breaking down longer functions into smaller helpers: {', '.join(long_functions[:5])}."
+            )
 
-    has_try = any(isinstance(n, ast.Try) for n in ast.walk(tree))
-    if functions and not has_try:
-        suggestions.append("Add explicit error handling for invalid inputs or edge cases.")
+    if "missing-error-handling" not in disabled:
+        has_try = any(isinstance(n, ast.Try) for n in ast.walk(tree))
+        if functions and not has_try:
+            suggestions.append("Add explicit error handling for invalid inputs or edge cases.")
 
-    if "print(" in code and "logging" not in code:
+    if "print-call" not in disabled and "print(" in code and "logging" not in code:
         suggestions.append("Consider using Python's `logging` module instead of `print()` for production code.")
 
     if not suggestions:
@@ -331,7 +393,12 @@ def _build_python_suggestions(code: str, tree: ast.AST) -> list[str]:
     return suggestions
 
 
-def _explain_python_locally(code: str, query: str, context: str) -> tuple[str, list[str]]:
+def _explain_python_locally(
+    code: str,
+    query: str,
+    context: str,
+    disabled_rules: Optional[set[str]] = None,
+) -> tuple[str, list[str]]:
     """Produce a structured AST-based explanation for Python code."""
     lines = code.splitlines()
     try:
@@ -403,11 +470,17 @@ def _explain_python_locally(code: str, query: str, context: str) -> tuple[str, l
     if not classes and not functions:
         parts.append("\n**Structure**\n- Script-level statements (no top-level classes or functions detected).")
 
-    suggestions = _build_python_suggestions(code, tree)
+    suggestions = _build_python_suggestions(code, tree, disabled_rules=disabled_rules)
     return "\n".join(parts), suggestions
 
 
-def _explain_generic_locally(code: str, query: str, context: str, language: str) -> tuple[str, list[str]]:
+def _explain_generic_locally(
+    code: str,
+    query: str,
+    context: str,
+    language: str,
+    disabled_rules: Optional[set[str]] = None,
+) -> tuple[str, list[str]]:
     """Heuristic explanation for JavaScript, TypeScript, or other languages."""
     lines = code.splitlines()
     funcs = re.findall(r"(?:function\s+(\w+)|const\s+(\w+)\s*=\s*(?:async\s*)?\()", code)
@@ -436,12 +509,13 @@ def _explain_generic_locally(code: str, query: str, context: str, language: str)
     if "async " in code or "await " in code:
         parts.append("\n**Async Patterns**\n- Asynchronous code (`async`/`await`) detected.")
 
+    disabled = disabled_rules or set()
     suggestions: list[str] = []
-    if "console.log(" in code:
+    if "console-log" not in disabled and "console.log(" in code:
         suggestions.append("Remove leftover `console.log()` calls or replace with a structured logger.")
-    if "var " in code:
+    if "var-declaration" not in disabled and "var " in code:
         suggestions.append("Prefer `const` or `let` instead of `var` for block scoping.")
-    if "try" not in code and ("fetch(" in code or "await " in code):
+    if "missing-error-handling" not in disabled and "try" not in code and ("fetch(" in code or "await " in code):
         suggestions.append("Wrap async/network calls in `try/catch` to handle runtime errors gracefully.")
     if not suggestions:
         suggestions.append("Consider adding unit tests and documenting edge cases for public functions.")
@@ -454,6 +528,7 @@ def analyze_snippet(
     query: str,
     context: str,
     language: str = "python",
+    disabled_rules: Optional[list[str]] = None,
 ) -> tuple[str, list[str], dict[str, Any]]:
     """Analyze code using configured LLM provider or deterministic local analyzer."""
     prompt = (
@@ -472,10 +547,11 @@ def analyze_snippet(
             {"provider": "openai-compatible", "model": os.getenv("OPENAI_MODEL", "gpt-4o-mini")},
         )
 
+    disabled = set(disabled_rules or ())
     if language == "python":
-        analysis, suggestions = _explain_python_locally(code, query, context)
+        analysis, suggestions = _explain_python_locally(code, query, context, disabled_rules=disabled)
     else:
-        analysis, suggestions = _explain_generic_locally(code, query, context, language)
+        analysis, suggestions = _explain_generic_locally(code, query, context, language, disabled_rules=disabled)
 
     metadata: dict[str, Any] = {"provider": "local-analyzer"}
     if provider_error:
@@ -573,8 +649,10 @@ def find_bugs(
     query: str,
     context: str,
     language: str = "python",
+    disabled_rules: Optional[list[str]] = None,
 ) -> tuple[list[DebugIssue], dict[str, Any]]:
     """Detect potential bugs, anti-patterns, and syntax errors."""
+    disabled = set(disabled_rules or ())
     details: list[DebugIssue] = []
 
     if language == "python":
@@ -582,26 +660,32 @@ def find_bugs(
             tree = ast.parse(code)
             for node in ast.walk(tree):
                 if isinstance(node, ast.ExceptHandler):
-                    if node.type is None:
+                    if node.type is None and "bare-except" not in disabled:
                         details.append(
                             DebugIssue(
                                 severity="warning",
                                 message="Bare `except:` clause catches system exits and keyboard interrupts.",
                                 line=node.lineno,
                                 suggestion="Catch a specific exception type (e.g., `except ValueError:`).",
+                                rule="bare-except",
                             )
                         )
-                    if len(node.body) == 1 and isinstance(node.body[0], ast.Pass):
+                    if (
+                        len(node.body) == 1
+                        and isinstance(node.body[0], ast.Pass)
+                        and "silent-except" not in disabled
+                    ):
                         details.append(
                             DebugIssue(
                                 severity="warning",
                                 message="Exception handler silently ignores errors with `pass`.",
                                 line=node.lineno,
                                 suggestion="Log the error or handle it explicitly instead of swallowing it.",
+                                rule="silent-except",
                             )
                         )
 
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and "mutable-default" not in disabled:
                     for default in [*node.args.defaults, *node.args.kw_defaults]:
                         if isinstance(default, (ast.List, ast.Dict, ast.Set)):
                             details.append(
@@ -610,30 +694,33 @@ def find_bugs(
                                     message=f"Mutable default argument in function `{node.name}`.",
                                     line=node.lineno,
                                     suggestion="Default to `None` and initialize the container inside the function body.",
+                                    rule="mutable-default",
                                 )
                             )
 
                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-                    if node.func.id in {"eval", "exec"}:
+                    if node.func.id in {"eval", "exec"} and "eval-exec" not in disabled:
                         details.append(
                             DebugIssue(
                                 severity="error",
                                 message=f"Use of `{node.func.id}()` can execute arbitrary code.",
                                 line=node.lineno,
                                 suggestion="Replace with safe parsing (e.g., `ast.literal_eval()` or explicit mapping).",
+                                rule="eval-exec",
                             )
                         )
-                    elif node.func.id == "print" and "logging" not in code:
+                    elif node.func.id == "print" and "logging" not in code and "print-call" not in disabled:
                         details.append(
                             DebugIssue(
                                 severity="info",
                                 message="Found `print()` call in source code.",
                                 line=node.lineno,
                                 suggestion="Consider using the `logging` module for configurable log levels.",
+                                rule="print-call",
                             )
                         )
 
-                if isinstance(node, ast.Compare):
+                if isinstance(node, ast.Compare) and "none-comparison" not in disabled:
                     for op, comparator in zip(node.ops, node.comparators):
                         if isinstance(op, (ast.Eq, ast.NotEq)) and isinstance(comparator, ast.Constant) and comparator.value is None:
                             details.append(
@@ -642,6 +729,7 @@ def find_bugs(
                                     message="Comparing directly with `None` using `==` or `!=`.",
                                     line=node.lineno,
                                     suggestion="Use `is None` or `is not None` (PEP 8).",
+                                    rule="none-comparison",
                                 )
                             )
         except SyntaxError as exc:
@@ -655,31 +743,34 @@ def find_bugs(
             )
     else:
         for idx, line in enumerate(code.splitlines(), start=1):
-            if re.search(r"(?<![=!])==(?!=)", line):
+            if "loose-equality" not in disabled and re.search(r"(?<![=!])==(?!=)", line):
                 details.append(
                     DebugIssue(
                         severity="warning",
                         message="Loose equality `==` can cause unexpected type coercion.",
                         line=idx,
                         suggestion="Prefer strict equality `===`.",
+                        rule="loose-equality",
                     )
                 )
-            if "eval(" in line:
+            if "eval-exec" not in disabled and "eval(" in line:
                 details.append(
                     DebugIssue(
                         severity="error",
                         message="Use of `eval()` introduces security risks.",
                         line=idx,
                         suggestion="Avoid dynamic code evaluation; use safe parsers or lookup tables.",
+                        rule="eval-exec",
                     )
                 )
-            if "console.log(" in line:
+            if "console-log" not in disabled and "console.log(" in line:
                 details.append(
                     DebugIssue(
                         severity="info",
                         message="Found `console.log()` statement.",
                         line=idx,
                         suggestion="Remove debug logging before committing or use a logger.",
+                        rule="console-log",
                     )
                 )
 

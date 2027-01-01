@@ -547,7 +547,34 @@ _JS_DECL_RE = re.compile(
 )
 
 
-def _is_arrow_function_rhs(code: str, idx: int, limit: int | None = None) -> tuple[bool, bool]:
+def _skip_generic_angles(code: str, idx: int, limit: int) -> int:
+    """Advance past ``<...>`` generic parameters, ignoring ``>`` in ``=>``."""
+    if idx >= limit or code[idx] != "<":
+        return -1
+    depth = 0
+    i = idx
+    while i < limit:
+        ch = code[i]
+        if ch == "<":
+            depth += 1
+        elif ch == ">":
+            if i > 0 and code[i - 1] == "=":
+                pass
+            else:
+                depth -= 1
+                if depth == 0:
+                    return i + 1
+        i += 1
+    return -1
+
+
+def _is_arrow_function_rhs(
+    code: str,
+    idx: int,
+    limit: int | None = None,
+    paren_match: dict[int, int] | None = None,
+    paren_has_comma: set[int] | None = None,
+) -> tuple[bool, bool]:
     """Return ``(is_arrow, is_async)`` if ``code[idx:limit]`` starts an arrow-function expression."""
     n = len(code) if limit is None else min(limit, len(code))
     while True:
@@ -564,15 +591,19 @@ def _is_arrow_function_rhs(code: str, idx: int, limit: int | None = None) -> tup
                 idx = after_async
 
         if idx < n and code[idx] == "<":
-            idx = _skip_balanced(code[:n], idx, "<", ">")
+            idx = _skip_generic_angles(code, idx, n)
             if idx == -1:
                 return False, False
             while idx < n and code[idx].isspace():
                 idx += 1
 
         if idx < n and code[idx] == "(":
-            close_idx = _skip_balanced(code[:n], idx, "(", ")")
-            if close_idx == -1:
+            close_idx = (
+                paren_match.get(idx, -1)
+                if paren_match is not None
+                else _skip_balanced(code[:n], idx, "(", ")")
+            )
+            if close_idx == -1 or close_idx > n:
                 return False, False
             after_paren = close_idx
             while after_paren < n and code[after_paren].isspace():
@@ -598,8 +629,12 @@ def _is_arrow_function_rhs(code: str, idx: int, limit: int | None = None) -> tup
                             return False, False
                     scan += 1
                 return False, False
-            # Unwrap grouping parentheses such as ((x) => x) or (async (x) => x)
-            if not is_async:
+            # Unwrap grouping parentheses only when they enclose the complete candidate expression.
+            if (
+                not is_async
+                and (after_paren >= n or code[after_paren] in ";\n}")
+                and (paren_has_comma is None or idx not in paren_has_comma)
+            ):
                 idx += 1
                 n = close_idx - 1
                 continue
@@ -630,28 +665,59 @@ def _discover_js_ts_functions(
             continue
         matches.append((pos, m.group(2), bool(m.group(1))))
 
-    decl_matches = list(_JS_DECL_RE.finditer(masked))
     n = len(masked)
+    paren_match: dict[int, int] = {}
+    paren_has_comma: set[int] = set()
+    depth_at: list[int] = [0] * (n + 1)
+    delim_stack: list[list[Any]] = []
+    depth = 0
+    for i, ch in enumerate(masked):
+        depth_at[i] = depth
+        if ch in "({[":
+            delim_stack.append([ch, i, False])
+            depth += 1
+        elif ch == ",":
+            if delim_stack:
+                delim_stack[-1][2] = True
+        elif ch in ")}]":
+            if delim_stack:
+                open_ch, open_idx, has_comma = delim_stack.pop()
+                if open_ch == "(" and ch == ")":
+                    paren_match[open_idx] = i + 1
+                    if has_comma:
+                        paren_has_comma.add(open_idx)
+            if depth > 0:
+                depth -= 1
+
+    decl_matches = list(_JS_DECL_RE.finditer(masked))
+    next_limit = [n] * len(decl_matches)
+    limit_stack: list[int] = []
+    for idx, m in enumerate(decl_matches):
+        d = depth_at[m.start()]
+        while limit_stack and depth_at[decl_matches[limit_stack[-1]].start()] >= d:
+            next_limit[limit_stack.pop()] = m.start()
+        limit_stack.append(idx)
+
     for idx, m in enumerate(decl_matches):
         decl_pos = m.start(1) if m.group(1) is not None else m.start(2)
         if any(start <= decl_pos < end for start, end in ranges):
             continue
         name = m.group(1) or m.group(2)
-        scan_limit = decl_matches[idx + 1].start() if idx + 1 < len(decl_matches) else n
+        scan_limit = next_limit[idx]
         pos = _skip_ws(masked, m.end())
         if pos < scan_limit and masked[pos] == ":":
             pos += 1
-            depth = 0
+            ann_depth = 0
             while pos < scan_limit:
                 ch = masked[pos]
                 if ch in "({[<":
-                    depth += 1
+                    ann_depth += 1
                 elif ch in ")}]>":
                     if ch == ">" and pos > 0 and masked[pos - 1] == "=":
                         pass
-                    elif depth > 0:
-                        depth -= 1
-                elif depth == 0:
+                    elif ann_depth > 0:
+                        ann_depth -= 1
+                elif ann_depth == 0:
                     if ch == "=" and not masked.startswith("=>", pos) and not masked.startswith("==", pos):
                         break
                     if ch == ";":
@@ -664,7 +730,13 @@ def _discover_js_ts_functions(
             and not masked.startswith("=>", pos)
             and not masked.startswith("==", pos)
         ):
-            is_arrow, is_async = _is_arrow_function_rhs(masked, pos + 1, limit=scan_limit)
+            is_arrow, is_async = _is_arrow_function_rhs(
+                masked,
+                pos + 1,
+                limit=scan_limit,
+                paren_match=paren_match,
+                paren_has_comma=paren_has_comma,
+            )
             if is_arrow:
                 matches.append((decl_pos, name, is_async))
 
@@ -765,30 +837,42 @@ def _is_js_regex_start(code: str, slash_idx: int) -> bool:
         j -= 1
     if j < 0:
         return True
-    if code[j] in "(=[,;:!?&|~^+-*%<>{}\n":
+    if code[j] in "(=[,;:!?&|~^+-*%<{\n":
         return True
     if code[j].isalnum() or code[j] in "_$":
         end = j + 1
         while j >= 0 and (code[j].isalnum() or code[j] in "_$"):
             j -= 1
         word = code[j + 1 : end]
-        return word in {
-            "return",
-            "case",
-            "throw",
-            "yield",
-            "await",
-            "typeof",
-            "void",
-            "delete",
-            "in",
-            "instanceof",
-            "of",
-            "new",
-            "else",
-            "do",
-        }
+        if word not in {"return", "case", "throw", "typeof", "void", "delete", "else", "do"}:
+            return False
+        # Avoid treating property access like `obj.return / 2` as a regex start.
+        while j >= 0 and code[j].isspace():
+            j -= 1
+        return j < 0 or code[j] != "."
     return False
+
+
+def _find_js_regex_end(code: str, slash_idx: int) -> int:
+    """Return index right after the closing ``/`` of a regex literal, or -1 if none on this line."""
+    i = slash_idx + 1
+    n = len(code)
+    in_class = False
+    while i < n:
+        c = code[i]
+        if c == "\n":
+            return -1
+        if c == "\\":
+            i += 2
+            continue
+        if c == "[":
+            in_class = True
+        elif c == "]":
+            in_class = False
+        elif c == "/" and not in_class:
+            return i + 1
+        i += 1
+    return -1
 
 
 def _mask_js_ts_comments_and_strings(code: str) -> str:
@@ -840,28 +924,12 @@ def _mask_js_ts_comments_and_strings(code: str) -> str:
                     break
             continue
         if ch == "/" and nxt not in ("/", "*") and _is_js_regex_start(code, i):
-            chars[i] = " "
-            i += 1
-            in_class = False
-            while i < n:
-                c = code[i]
-                if c == "\n":
-                    break
-                if c == "\\":
-                    chars[i] = " "
-                    if i + 1 < n and code[i + 1] != "\n":
-                        chars[i + 1] = " "
-                    i += 2
-                    continue
-                if c == "[":
-                    in_class = True
-                elif c == "]":
-                    in_class = False
-                chars[i] = " "
-                i += 1
-                if c == "/" and not in_class:
-                    break
-            continue
+            regex_end = _find_js_regex_end(code, i)
+            if regex_end != -1:
+                for k in range(i, regex_end):
+                    chars[k] = " "
+                i = regex_end
+                continue
         i += 1
     return "".join(chars)
 

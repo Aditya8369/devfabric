@@ -295,3 +295,34 @@ function afterRegex() { return 1; }
         )
         assert res.status_code == 200
         assert (time.monotonic() - start) < 1.0
+
+
+def test_generate_tests_handles_nested_parens_constraints_nested_decls_and_division():
+    import time
+
+    code = """
+export const result = ((x) => x)(1);
+export const comma = ((x) => x, 123);
+export const withConstraint = <T extends (a: number) => void>(x: T) => x;
+export const withNestedDefault = (x = (() => { const y = 1; return y; })()) => x;
+const of = 10; const ratio = of / 2; const objRatio = {} / 2; export const real = () => 1;
+"""
+    response = client.post(
+        "/api/ai/generate-tests",
+        json={"code": code, "language": "typescript", "framework": "vitest"},
+    )
+    assert response.status_code == 200
+    joined = "\n".join(response.json()["tests"])
+    for target in ("withConstraint", "withNestedDefault", "real"):
+        assert f"describe('{target}'" in joined
+    for non_target in ("result", "comma", "ratio", "objRatio"):
+        assert f"describe('{non_target}'" not in joined
+
+    nested_parens = "const f = " + "(" * 8000 + "x" + ")" * 8000 + ";"
+    start = time.monotonic()
+    perf_res = client.post(
+        "/api/ai/generate-tests",
+        json={"code": nested_parens, "language": "javascript", "framework": "jest"},
+    )
+    assert perf_res.status_code == 200
+    assert (time.monotonic() - start) < 1.0

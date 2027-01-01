@@ -148,6 +148,50 @@ python dev.py --run
 
 Open `http://localhost:3000` to use DevFabric. The API runs at `http://127.0.0.1:8000`, and its interactive documentation is at `http://127.0.0.1:8000/docs`. Press **Ctrl+C** in the terminal to stop both services.
 
+## Installing the Rust CLI (Prebuilt Binaries)
+
+Versioned prebuilt binaries for `devfabric-cli` are published on [GitHub Releases](https://github.com/deepikagandla7456/devfabric/releases) when a release tag (`v<version>`) matching `devfabric-cli/Cargo.toml` is pushed.
+
+### Supported targets
+
+| OS | Architecture | Target triple | Archive |
+| --- | --- | --- | --- |
+| Linux | x86_64 | `x86_64-unknown-linux-gnu` | `devfabric-cli-v<version>-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux | ARM64 | `aarch64-unknown-linux-gnu` | `devfabric-cli-v<version>-aarch64-unknown-linux-gnu.tar.gz` |
+| macOS | Intel (x86_64) | `x86_64-apple-darwin` | `devfabric-cli-v<version>-x86_64-apple-darwin.tar.gz` |
+| macOS | Apple Silicon (ARM64) | `aarch64-apple-darwin` | `devfabric-cli-v<version>-aarch64-apple-darwin.tar.gz` |
+| Windows | x86_64 | `x86_64-pc-windows-msvc` | `devfabric-cli-v<version>-x86_64-pc-windows-msvc.zip` |
+
+### Download, verify checksums, and install
+
+Download the archive for your platform along with `SHA256SUMS.txt` from the release page, then verify the archive's SHA-256 checksum before extracting it.
+
+**Linux:**
+
+```bash
+sha256sum -c --ignore-missing SHA256SUMS.txt
+tar -xzf devfabric-cli-v<version>-<target>.tar.gz
+./devfabric-cli-v<version>-<target>/devfabric-cli --version
+```
+
+**macOS:**
+
+```bash
+shasum -a 256 -c --ignore-missing SHA256SUMS.txt
+tar -xzf devfabric-cli-v<version>-<target>.tar.gz
+./devfabric-cli-v<version>-<target>/devfabric-cli --version
+```
+
+**Windows (PowerShell):**
+
+```powershell
+$archive = "devfabric-cli-v<version>-x86_64-pc-windows-msvc.zip"
+$expected = (Select-String -Path SHA256SUMS.txt -Pattern ([regex]::Escape($archive))).Line.Split(" ", [System.StringSplitOptions]::RemoveEmptyEntries)[0].ToUpper()
+$actual = (Get-FileHash -Path $archive -Algorithm SHA256).Hash.ToUpper()
+if ($actual -ne $expected) { throw "Checksum mismatch: expected $expected, got $actual" }
+Expand-Archive -Path $archive -DestinationPath .
+.\devfabric-cli-v<version>-x86_64-pc-windows-msvc\devfabric-cli.exe --version
+```
 ### Run the backend and frontend separately
 
 After installing the dependencies described above, you can run each

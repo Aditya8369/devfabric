@@ -19,6 +19,11 @@ fn run_with_args(args: &[String]) -> Result<()> {
         return Ok(());
     }
 
+    match args[1].as_str() {
+        "--version" | "-V" => {
+            println!("devfabric-cli {}", env!("CARGO_PKG_VERSION"));
+        }
+        "init" => commands::init()?,
     match rest[0].as_str() {
         "--version" => {
             println!("devfabric {}", env!("CARGO_PKG_VERSION"));
@@ -73,6 +78,20 @@ fn run_with_args(args: &[String]) -> Result<()> {
             print_help();
             std::process::exit(1);
         }
+    }
+
+    Ok(())
+}
+
+#[allow(dead_code)]
+mod config {
+    use std::env;
+
+    pub fn get_api_url() -> String {
+        env::var("DEVFABRIC_API_URL").unwrap_or_else(|_| "http://localhost:8000".to_string())
+    }
+    pub fn get_api_key() -> Option<String> {
+        env::var("DEVFABRIC_API_KEY").ok()
     }
 }
 
@@ -156,6 +175,13 @@ fn print_help() {
     println!("  --config <PATH>       Load a specific JSON configuration file");
     println!("  --version             Print the DevFabric CLI version");
     println!("\nCommands:");
+    println!("  init          Initialize DevFabric in current directory");
+    println!("  ai <prompt>   Send AI query about your codebase");
+    println!("  test          Auto-generate test cases");
+    println!("  debug <err>   Debug a specific error message");
+    println!("  deploy        Deploy your project locally");
+    println!("\nOptions:");
+    println!("  -V, --version  Print version information");
     println!("  init [--global]       Create a DevFabric config file (no credentials stored)");
     println!("  config <subcommand>   Inspect or update endpoint preferences");
     println!("\nPlaceholder Commands (print a message only; no request, analysis or deployment yet):");
@@ -182,6 +208,24 @@ fn print_help() {
     println!("Report Issues: https://github.com/devfabric/issues");
 }
 
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn package_version_is_valid_semver() {
+        let version = env!("CARGO_PKG_VERSION");
+        let parts: Vec<&str> = version.split('.').collect();
+        assert_eq!(
+            parts.len(),
+            3,
+            "CARGO_PKG_VERSION should be MAJOR.MINOR.PATCH"
+        );
+        for part in parts {
+            assert!(
+                part.parse::<u64>().is_ok(),
+                "version segment '{part}' should be numeric"
+            );
+        }
+    }
 fn print_config_help() {
     println!("Usage: devfabric config <subcommand>");
     println!("\nSubcommands:");

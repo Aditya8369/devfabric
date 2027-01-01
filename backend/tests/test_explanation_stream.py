@@ -1,6 +1,7 @@
 import json
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 import app as app_module
@@ -53,3 +54,15 @@ def test_provider_error_falls_back(monkeypatch):
     mock_provider(monkeypatch, "Unavailable", status=503)
     response = TestClient(app_module.app).post("/api/ai/explain/stream", json={"code": "x = 1"})
     assert events(response)[-1][1]["metadata"]["provider"] == "local-analyzer"
+
+
+@pytest.mark.parametrize("body,status,category", [
+    ("denied", 401, "authentication"),
+    ("unavailable", 503, "http_error"),
+    ("data: not-json\n\n", 200, "invalid_response"),
+    ("data: [DONE]\n\n", 200, "invalid_response"),
+])
+def test_stream_reports_failure_category(monkeypatch, body, status, category):
+    mock_provider(monkeypatch, body, status=status)
+    response = TestClient(app_module.app).post("/api/ai/explain/stream", json={"code": "x = 1"})
+    assert events(response)[-1][1]["metadata"]["provider_error_category"] == category

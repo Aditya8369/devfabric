@@ -9,6 +9,7 @@ so the API works out-of-the-box without external credentials.
 from __future__ import annotations
 
 import ast
+import json
 import os
 import re
 from datetime import datetime, timezone
@@ -18,7 +19,17 @@ import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
+
+from backend.js_parser import (
+    ClassInfo,
+    FunctionInfo,
+    StructureResult,
+    analyze_structure,
+    mask_comments_and_strings,
+    tokenize,
+)
 
 # Load local .env file if present (does not override existing env vars)
 load_dotenv()
@@ -36,7 +47,19 @@ OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip()
 _raw_cors = os.getenv("CORS_ORIGINS", "*").strip()
 CORS_ORIGINS = ["*"] if _raw_cors == "*" else [o.strip() for o in _raw_cors.split(",") if o.strip()]
 
-MAX_CODE_LENGTH = 50_000
+
+def _max_code_length() -> int:
+    raw = os.getenv("DEVFABRIC_MAX_CODE_LENGTH", "50000").strip()
+    try:
+        limit = int(raw) if raw.isascii() and raw.isdecimal() else 0
+    except ValueError:
+        limit = 0
+    if limit < 1:
+        raise ValueError("DEVFABRIC_MAX_CODE_LENGTH must be a positive integer.")
+    return limit
+
+
+MAX_CODE_LENGTH = _max_code_length()
 
 LOCAL_ANALYSIS_RULES: dict[str, str] = {
     "bare-except": "Flag bare `except:` clauses in Python.",
@@ -399,6 +422,94 @@ async def debug_code(query: CodeQuery):
 
 
 # --- AI Provider Boundary ---
+def _explanation_prompt(code: str, query: str, context: str, language: str) -> str:
+    return (
+        f"You are a senior {language} developer. Analyze this code snippet.\n\n"
+        f"```{language}\n{code[:6000]}\n```\n\n"
+        f"Query: {query or 'Explain this code'}\n"
+        f"Context: {context or 'General code review'}\n\n"
+        "Include: 1) Clear summary, 2) Key components/logic, 3) Practical suggestions."
+    )
+
+
+def _stream_event(event: str, data: Any) -> str:
+    return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+
+@app.post("/api/ai/explain/stream")
+async def stream_explanation(query: CodeQuery):
+    """Stream explanation deltas followed by a complete AIResponse."""
+    async def events():
+        key = os.getenv("OPENAI_API_KEY", "").strip()
+        model = os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip()
+        content = ""
+        failed = False
+        if key:
+            try:
+                async with httpx.AsyncClient(timeout=20.0) as client:
+                    async with client.stream(
+                        "POST",
+                        f"{os.getenv('OPENAI_BASE_URL', 'https://api.openai.com/v1').rstrip('/')}/chat/completions",
+                        headers={"Authorization": f"Bearer {key}"},
+                        json={
+                            "model": model,
+                            "messages": [
+                                {"role": "system", "content": "You are DevFabric, a concise, accurate software engineering assistant. Respond in clear markdown."},
+                                {"role": "user", "content": _explanation_prompt(query.code, query.query, query.context, query.language)},
+                            ],
+                            "max_tokens": 700,
+                            "temperature": 0.2,
+                            "stream": True,
+                        },
+                    ) as response:
+                        response.raise_for_status()
+                        finished = False
+                        async for line in response.aiter_lines():
+                            if not line.startswith("data:"):
+                                continue
+                            payload = line[5:].strip()
+                            if payload == "[DONE]":
+                                finished = True
+                                break
+                            chunk = json.loads(payload)
+                            choices = chunk.get("choices", [])
+                            if choices:
+                                delta = choices[0].get("delta", {}).get("content")
+                                if isinstance(delta, str) and delta:
+                                    content += delta
+                                    yield _stream_event("delta", {"text": delta})
+                        if not finished or not content.strip():
+                            failed = True
+            except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+                failed = True
+
+        if key and not failed:
+            analysis = content.strip()
+            suggestions = ["Review AI suggestions before applying them to production code."]
+            metadata = {"provider": "openai-compatible", "model": model}
+        else:
+            disabled = set(query.disabled_rules)
+            if query.language == "python":
+                analysis, suggestions = _explain_python_locally(
+                    query.code, query.query, query.context, disabled_rules=disabled
+                )
+            else:
+                analysis, suggestions = _explain_generic_locally(
+                    query.code, query.query, query.context, query.language, disabled_rules=disabled
+                )
+            metadata = {"provider": "local-analyzer"}
+            if failed:
+                metadata["provider_error"] = "Provider stream failed."
+                analysis += "\n\n> Note: Provider streaming failed; fell back to the local static analyzer."
+        metadata.update(query_type=query.query, language=query.language,
+                        code_length=len(query.code), line_count=len(query.code.splitlines()))
+        if query.disabled_rules:
+            metadata["disabled_rules"] = query.disabled_rules
+        yield _stream_event("result", AIResponse(analysis=analysis, suggestions=suggestions, metadata=metadata).model_dump())
+
+    return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+
+
 def _call_llm_provider(prompt: str) -> tuple[Optional[str], Optional[str]]:
     """Call an optional OpenAI-compatible chat completions endpoint.
 
@@ -580,6 +691,69 @@ def _explain_python_locally(
     return "\n".join(parts), suggestions
 
 
+def _format_class_summary(info: ClassInfo) -> str:
+    """Render a class entry for the local analyzer report."""
+    prefix = "abstract " if info.is_abstract else ""
+    label = f"- `{prefix}class {info.name}`"
+    if info.methods:
+        label += ": " + ", ".join(f"`{name}()`" for name in info.methods[:10])
+    return label
+
+
+def _format_function_summary(info: FunctionInfo) -> str:
+    """Render a function entry for the local analyzer report."""
+    prefix = "async " if info.is_async else ""
+    suffix = " (arrow function)" if info.kind == "arrow" else ""
+    return f"- `{prefix}{info.name}()`{suffix}"
+
+
+def _has_member_call(tokens: list[Any], obj: str, member: str) -> bool:
+    """Detect ``obj.member(`` from the token stream without false positives."""
+    for i, token in enumerate(tokens):
+        if token.kind == "identifier" and token.value == obj and i + 3 < len(tokens):
+            if (
+                tokens[i + 1].value == "."
+                and tokens[i + 2].value == member
+                and tokens[i + 3].value == "("
+            ):
+                return True
+    return False
+
+
+def _has_identifier_call(tokens: list[Any], name: str) -> bool:
+    """Detect a direct ``name(`` call from the token stream."""
+    for i, token in enumerate(tokens):
+        if token.kind == "identifier" and token.value == name and i + 1 < len(tokens):
+            if tokens[i + 1].kind == "punctuator" and tokens[i + 1].value == "(":
+                return True
+    return False
+
+
+def _build_js_ts_suggestions(
+    code: str,
+    result: StructureResult,
+    disabled_rules: Optional[set[str]] = None,
+) -> list[str]:
+    """Derive suggestions from parsed tokens so strings/comments are ignored."""
+    disabled = disabled_rules or set()
+    tokens = [token for token in tokenize(code) if token.kind != "comment"]
+    suggestions: list[str] = []
+    if "console-log" not in disabled and _has_member_call(tokens, "console", "log"):
+        suggestions.append("Remove leftover `console.log()` calls or replace with a structured logger.")
+    if "var-declaration" not in disabled and any(token.kind == "keyword" and token.value == "var" for token in tokens):
+        suggestions.append("Prefer `const` or `let` instead of `var` for block scoping.")
+    uses_network = _has_identifier_call(tokens, "fetch")
+    uses_await = any(token.kind == "keyword" and token.value == "await" for token in tokens)
+    has_try = any(token.kind == "keyword" and token.value == "try" for token in tokens)
+    if "missing-error-handling" not in disabled and (uses_network or uses_await) and not has_try:
+        suggestions.append("Wrap async/network calls in `try/catch` to handle runtime errors gracefully.")
+    if not result.classes and not result.functions:
+        suggestions.append("Wrap reusable logic in named functions or classes so it can be tested.")
+    if not suggestions:
+        suggestions.append("Consider adding unit tests and documenting edge cases for public functions.")
+    return suggestions
+
+
 def _explain_generic_locally(
     code: str,
     query: str,
@@ -587,12 +761,9 @@ def _explain_generic_locally(
     language: str,
     disabled_rules: Optional[set[str]] = None,
 ) -> tuple[str, list[str]]:
-    """Heuristic explanation for JavaScript, TypeScript, or other languages."""
+    """Parser-backed explanation for JavaScript and TypeScript code."""
+    result = analyze_structure(code)
     lines = code.splitlines()
-    funcs = re.findall(r"(?:function\s+(\w+)|const\s+(\w+)\s*=\s*(?:async\s*)?\()", code)
-    func_names = [f[0] or f[1] for f in funcs if f[0] or f[1]]
-    classes = re.findall(r"\bclass\s+(\w+)", code)
-    imports = re.findall(r"^\s*import\s+.+", code, flags=re.MULTILINE)
 
     parts = [
         f"**Code Analysis Report (Local {language.title()} Analyzer)**",
@@ -604,29 +775,30 @@ def _explain_generic_locally(
     parts.append(
         f"\n**Summary**\n"
         f"- Lines of code: {len(lines)}\n"
-        f"- Imports detected: {len(imports)}\n"
-        f"- Classes detected: {len(classes)}\n"
-        f"- Functions detected: {len(func_names)}"
+        f"- Imports detected: {len(result.imports)}\n"
+        f"- Classes detected: {len(result.classes)}\n"
+        f"- Functions detected: {len(result.functions)}"
     )
-    if classes:
-        parts.append("\n**Classes**\n" + "\n".join(f"- `{name}`" for name in classes[:10]))
-    if func_names:
-        parts.append("\n**Functions**\n" + "\n".join(f"- `{name}()`" for name in func_names[:15]))
-    if "async " in code or "await " in code:
+    if result.imports:
+        parts.append("\n**Imports**\n" + "\n".join(f"- `{imp}`" for imp in result.imports[:10]))
+    if result.classes:
+        parts.append("\n**Classes**\n" + "\n".join(_format_class_summary(info) for info in result.classes[:10]))
+    if result.functions:
+        parts.append(
+            "\n**Functions**\n" + "\n".join(_format_function_summary(info) for info in result.functions[:15])
+        )
+    if result.exports:
+        parts.append("\n**Exports**\n" + "\n".join(f"- `{name}`" for name in result.exports[:10]))
+    if result.has_async:
         parts.append("\n**Async Patterns**\n- Asynchronous code (`async`/`await`) detected.")
+    if not result.ok:
+        parts.append(
+            "\n**Parse Warnings**\n"
+            "- Code could not be fully parsed; the structure below is best-effort.\n"
+            + "\n".join(f"- {error.message}" for error in result.errors[:5])
+        )
 
-    disabled = disabled_rules or set()
-    suggestions: list[str] = []
-    if "console-log" not in disabled and "console.log(" in code:
-        suggestions.append("Remove leftover `console.log()` calls or replace with a structured logger.")
-    if "var-declaration" not in disabled and "var " in code:
-        suggestions.append("Prefer `const` or `let` instead of `var` for block scoping.")
-    if "missing-error-handling" not in disabled and "try" not in code and ("fetch(" in code or "await " in code):
-        suggestions.append("Wrap async/network calls in `try/catch` to handle runtime errors gracefully.")
-    if not suggestions:
-        suggestions.append("Consider adding unit tests and documenting edge cases for public functions.")
-
-    return "\n".join(parts), suggestions
+    return "\n".join(parts), _build_js_ts_suggestions(code, result, disabled_rules=disabled_rules)
 
 
 def analyze_snippet(
@@ -637,13 +809,7 @@ def analyze_snippet(
     disabled_rules: Optional[list[str]] = None,
 ) -> tuple[str, list[str], dict[str, Any]]:
     """Analyze code using configured LLM provider or deterministic local analyzer."""
-    prompt = (
-        f"You are a senior {language} developer. Analyze this code snippet.\n\n"
-        f"```{language}\n{code[:6000]}\n```\n\n"
-        f"Query: {query or 'Explain this code'}\n"
-        f"Context: {context or 'General code review'}\n\n"
-        "Include: 1) Clear summary, 2) Key components/logic, 3) Practical suggestions."
-    )
+    prompt = _explanation_prompt(code, query, context, language)
 
     ai_result, provider_error = _call_llm_provider(prompt)
     if ai_result:
@@ -671,55 +837,8 @@ def analyze_snippet(
 
 
 def _mask_js_ts_comments_and_strings(code: str) -> str:
-    """Replace JS/TS comments and string literals with spaces while preserving offsets."""
-    chars = list(code)
-    n = len(code)
-    i = 0
-    while i < n:
-        ch = code[i]
-        nxt = code[i + 1] if i + 1 < n else ""
-        if ch == "/" and nxt == "/":
-            chars[i] = " "
-            chars[i + 1] = " "
-            i += 2
-            while i < n and code[i] != "\n":
-                chars[i] = " "
-                i += 1
-            continue
-        if ch == "/" and nxt == "*":
-            chars[i] = " "
-            chars[i + 1] = " "
-            i += 2
-            while i < n:
-                if code[i] == "*" and i + 1 < n and code[i + 1] == "/":
-                    chars[i] = " "
-                    chars[i + 1] = " "
-                    i += 2
-                    break
-                if code[i] != "\n":
-                    chars[i] = " "
-                i += 1
-            continue
-        if ch in {"'", '"', "`"}:
-            quote = ch
-            chars[i] = " "
-            i += 1
-            while i < n:
-                c = code[i]
-                if c == "\\":
-                    chars[i] = " "
-                    if i + 1 < n and code[i + 1] != "\n":
-                        chars[i + 1] = " "
-                    i += 2
-                    continue
-                if c != "\n":
-                    chars[i] = " "
-                i += 1
-                if c == quote:
-                    break
-            continue
-        i += 1
-    return "".join(chars)
+    """Replace JS/TS comments and literal text with spaces while preserving offsets."""
+    return mask_comments_and_strings(code)
 
 
 def _find_matching_brace(text: str, open_idx: int) -> int:
@@ -892,8 +1011,10 @@ def _build_js_ts_test_stub(
     is_async: bool = False,
     class_name: Optional[str] = None,
     is_static: bool = False,
+    framework: str = "jest",
+    include_import: bool = True,
 ) -> str:
-    """Build a Jest/Vitest-style ``describe`` stub for a JS/TS function or class method."""
+    """Build a framework-appropriate ``describe`` stub for a JS/TS function or class method."""
     fn_prefix = "async () => {" if is_async else "() => {"
     await_kw = "await " if is_async else ""
     if class_name:
@@ -906,18 +1027,116 @@ def _build_js_ts_test_stub(
         label = name
         call_hint = f"call {await_kw}{name}(...)"
 
+    if framework == "mocha":
+        header = "import assert from 'node:assert/strict';\n\n" if include_import else ""
+        assertion = "assert.ok(true);"
+    else:
+        header = ""
+        assertion = "expect(true).toBe(true);"
+
     return (
+        f"{header}"
         f"describe('{label}', () => {{\n"
         f"  it('handles expected input', {fn_prefix}\n"
         f"    // TODO: {call_hint} and assert output\n"
-        f"    expect(true).toBe(true);\n"
+        f"    {assertion}\n"
         f"  }});\n\n"
         f"  it('handles edge cases', {fn_prefix}\n"
         f"    // TODO: test empty, null, or invalid inputs\n"
-        f"    expect(true).toBe(true);\n"
+        f"    {assertion}\n"
         f"  }});\n"
         f"}});"
     )
+
+
+def _to_pascal_case(name: str) -> str:
+    """Convert an identifier into PascalCase while preserving internal camelCase."""
+    parts = [part[0].upper() + part[1:] for part in name.split("_") if part]
+    return "".join(parts) or "Target"
+
+
+def _unique_unittest_class_name(raw_name: str, used_names: set[str]) -> str:
+    """Return a unique ``Test*`` class name for a Python unittest stub."""
+    base = f"Test{_to_pascal_case(raw_name)}"
+    candidate = base
+    suffix = 2
+    while candidate in used_names:
+        candidate = f"{base}_{suffix}"
+        suffix += 1
+    used_names.add(candidate)
+    return candidate
+
+
+def _build_python_test_stub(
+    node: ast.AST,
+    framework: str,
+    used_class_names: Optional[set[str]] = None,
+) -> Optional[str]:
+    """Build a pytest or unittest stub for a top-level Python function or class."""
+    if used_class_names is None:
+        used_class_names = set()
+
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        args = [a.arg for a in node.args.args if a.arg != "self"]
+        arg_setup = ", ".join(f"{a}=None" for a in args)
+        call_args = ", ".join(args)
+        is_async = isinstance(node, ast.AsyncFunctionDef)
+        prefix = "async def" if is_async else "def"
+        await_kw = "await " if is_async else ""
+
+        if framework == "unittest":
+            base_cls = "unittest.IsolatedAsyncioTestCase" if is_async else "unittest.TestCase"
+            cls_name = _unique_unittest_class_name(node.name, used_class_names)
+            return (
+                f"import unittest\n\n\n"
+                f"class {cls_name}({base_cls}):\n"
+                f"    {prefix} test_{node.name}_happy_path(self):\n"
+                f"        # Arrange\n"
+                f"        # TODO: Replace placeholder inputs ({arg_setup or 'no args'})\n"
+                f"        # Act\n"
+                f"        # result = {await_kw}{node.name}({call_args})\n"
+                f"        # Assert\n"
+                f"        self.assertTrue(True)  # TODO: assert expected result\n\n"
+                f"    {prefix} test_{node.name}_edge_case(self):\n"
+                f"        # TODO: Verify behavior on empty, boundary, or invalid inputs\n"
+                f"        self.assertTrue(True)"
+            )
+
+        return (
+            f"def test_{node.name}_happy_path():\n"
+            f"    # Arrange\n"
+            f"    # TODO: Replace placeholder inputs ({arg_setup or 'no args'})\n"
+            f"    # Act\n"
+            f"    # result = {await_kw}{node.name}({call_args})\n"
+            f"    # Assert\n"
+            f"    assert True  # TODO: assert expected result\n\n"
+            f"{prefix} test_{node.name}_edge_case():\n"
+            f"    # TODO: Verify behavior on empty, boundary, or invalid inputs\n"
+            f"    assert True"
+        )
+
+    if isinstance(node, ast.ClassDef):
+        if framework == "unittest":
+            cls_name = _unique_unittest_class_name(node.name, used_class_names)
+            return (
+                f"import unittest\n\n\n"
+                f"class {cls_name}(unittest.TestCase):\n"
+                f"    def test_{node.name.lower()}_initialization(self):\n"
+                f"        # TODO: Pass required constructor arguments\n"
+                f"        # instance = {node.name}()\n"
+                f"        # self.assertIsNotNone(instance)\n"
+                f"        self.assertTrue(True)"
+            )
+
+        return (
+            f"def test_{node.name.lower()}_initialization():\n"
+            f"    # TODO: Pass required constructor arguments\n"
+            f"    # instance = {node.name}()\n"
+            f"    # assert instance is not None\n"
+            f"    assert True"
+        )
+
+    return None
 
 
 def generate_test_cases(code: str, language: str, framework: str) -> tuple[list[str], dict[str, Any]]:
@@ -938,34 +1157,11 @@ def generate_test_cases(code: str, language: str, framework: str) -> tuple[list[
     if language == "python":
         try:
             tree = ast.parse(code)
+            used_class_names: set[str] = set()
             for node in tree.body:
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    args = [a.arg for a in node.args.args if a.arg != "self"]
-                    arg_setup = ", ".join(f"{a}=None" for a in args)
-                    call_args = ", ".join(args)
-                    is_async = isinstance(node, ast.AsyncFunctionDef)
-                    prefix = "async def" if is_async else "def"
-                    await_kw = "await " if is_async else ""
-                    tests.append(
-                        f"def test_{node.name}_happy_path():\n"
-                        f"    # Arrange\n"
-                        f"    # TODO: Replace placeholder inputs ({arg_setup or 'no args'})\n"
-                        f"    # Act\n"
-                        f"    # result = {await_kw}{node.name}({call_args})\n"
-                        f"    # Assert\n"
-                        f"    assert True  # TODO: assert expected result\n\n"
-                        f"{prefix} test_{node.name}_edge_case():\n"
-                        f"    # TODO: Verify behavior on empty, boundary, or invalid inputs\n"
-                        f"    assert True"
-                    )
-                elif isinstance(node, ast.ClassDef):
-                    tests.append(
-                        f"def test_{node.name.lower()}_initialization():\n"
-                        f"    # TODO: Pass required constructor arguments\n"
-                        f"    # instance = {node.name}()\n"
-                        f"    # assert instance is not None\n"
-                        f"    assert True"
-                    )
+                stub = _build_python_test_stub(node, framework, used_class_names)
+                if stub:
+                    tests.append(stub)
         except SyntaxError as exc:
             tests.append(
                 f"# Cannot parse Python code due to syntax error on line {exc.lineno}: {exc.msg}\n"
@@ -990,13 +1186,15 @@ def generate_test_cases(code: str, language: str, framework: str) -> tuple[list[
 
         targets.extend(class_methods)
 
-        for target in targets[:6]:
+        for idx, target in enumerate(targets[:6]):
             tests.append(
                 _build_js_ts_test_stub(
                     name=target["name"],
                     is_async=target.get("is_async", False),
                     class_name=target.get("class_name"),
                     is_static=target.get("is_static", False),
+                    framework=framework,
+                    include_import=(idx == 0),
                 )
             )
 
@@ -1110,37 +1308,55 @@ def find_bugs(
                 )
             )
     else:
-        for idx, line in enumerate(code.splitlines(), start=1):
-            if "loose-equality" not in disabled and re.search(r"(?<![=!])==(?!=)", line):
+        tokens = [token for token in tokenize(code) if token.kind != "comment"]
+        for idx, token in enumerate(tokens):
+            if "loose-equality" not in disabled and token.kind == "punctuator" and token.value in ("==", "!="):
                 details.append(
                     DebugIssue(
                         severity="warning",
-                        message="Loose equality `==` can cause unexpected type coercion.",
-                        line=idx,
-                        suggestion="Prefer strict equality `===`.",
+                        message=f"Loose equality `{token.value}` can cause unexpected type coercion.",
+                        line=token.line,
+                        suggestion=f"Prefer strict equality `{token.value}=`.",
                         rule="loose-equality",
                     )
                 )
-            if "eval-exec" not in disabled and "eval(" in line:
-                details.append(
-                    DebugIssue(
-                        severity="error",
-                        message="Use of `eval()` introduces security risks.",
-                        line=idx,
-                        suggestion="Avoid dynamic code evaluation; use safe parsers or lookup tables.",
-                        rule="eval-exec",
+            if "eval-exec" not in disabled and token.kind == "identifier" and token.value == "eval":
+                if idx + 1 < len(tokens) and tokens[idx + 1].value == "(":
+                    details.append(
+                        DebugIssue(
+                            severity="error",
+                            message="Use of `eval()` introduces security risks.",
+                            line=token.line,
+                            suggestion="Avoid dynamic code evaluation; use safe parsers or lookup tables.",
+                            rule="eval-exec",
+                        )
                     )
-                )
-            if "console-log" not in disabled and "console.log(" in line:
-                details.append(
-                    DebugIssue(
-                        severity="info",
-                        message="Found `console.log()` statement.",
-                        line=idx,
-                        suggestion="Remove debug logging before committing or use a logger.",
-                        rule="console-log",
+            if "console-log" not in disabled and token.kind == "identifier" and token.value == "console":
+                if (
+                    idx + 3 < len(tokens)
+                    and tokens[idx + 1].value == "."
+                    and tokens[idx + 2].value == "log"
+                    and tokens[idx + 3].value == "("
+                ):
+                    details.append(
+                        DebugIssue(
+                            severity="info",
+                            message="Found `console.log()` statement.",
+                            line=token.line,
+                            suggestion="Remove debug logging before committing or use a logger.",
+                            rule="console-log",
+                        )
                     )
+
+        for error in analyze_structure(code).errors:
+            details.append(
+                DebugIssue(
+                    severity="error",
+                    message=error.message,
+                    line=error.line,
+                    suggestion="Check for missing or extra brackets, braces, or parentheses.",
                 )
+            )
 
     metadata: dict[str, Any] = {"provider": "local-analyzer"}
     if not details:

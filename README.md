@@ -64,6 +64,7 @@ Many AI developer tools require paid subscriptions, mandatory cloud accounts, or
 ## Current capabilities
 
 - A React dashboard connected to the backend's explain, debug, and test-generation endpoints.
+- Parser-backed JavaScript/TypeScript analysis that ignores strings, comments, and regex literals.
 - Local analysis that works without an LLM API key.
 - Optional OpenAI-compatible chat completions integration.
 - Backend tests and a GitHub Actions workflow for backend checks and frontend builds.
@@ -150,10 +151,13 @@ Open `http://localhost:3000` to use DevFabric. The API runs at `http://127.0.0.1
 | `GET` | `/api/health` | Health and version information |
 | `GET` | `/api/ai/capabilities` | Supported languages, operations, and test frameworks |
 | `POST` | `/api/ai/explain` | Explain code and return quality suggestions |
+| `POST` | `/api/ai/explain/stream` | Stream explanation text as server-sent events |
 | `POST` | `/api/ai/debug` | Report selected potential issues |
 | `POST` | `/api/ai/generate-tests` | Generate test snippets |
 
 The API accepts Python, JavaScript, and TypeScript code. See `/docs` for request and response schemas.
+
+Enable **Stream explanations** in the dashboard to receive provider output progressively. The streaming endpoint accepts the same request as `/api/ai/explain` and emits `delta` events with a `text` field, followed by a `result` event containing the full JSON response. Closing the request cancels the provider connection. If the provider is unavailable or its stream ends early, the final result replaces any partial text with the local analysis. The regular JSON endpoint remains available.
 
 ### Configurable local analysis rules
 
@@ -205,12 +209,64 @@ curl -X POST http://127.0.0.1:8000/api/ai/generate-tests -H "Content-Type: appli
 
 Do not include API keys or other secrets in request payloads.
 
+## Test-generation response
+
+This request to `POST /api/ai/generate-tests`:
+
+```json
+{
+  "code": "def add(a, b):\n    return a + b\n",
+  "language": "python",
+  "framework": "pytest"
+}
+```
+
+returns the following from the local analyzer (no LLM provider configured):
+
+```json
+{
+  "tests": [
+    "def test_add_happy_path():\n    # Arrange\n    # TODO: Replace placeholder inputs (a=None, b=None)\n    # Act\n    # result = add(a, b)\n    # Assert\n    assert True  # TODO: assert expected result\n\ndef test_add_edge_case():\n    # TODO: Verify behavior on empty, boundary, or invalid inputs\n    assert True"
+  ],
+  "count": 1,
+  "language": "python",
+  "framework": "pytest",
+  "metadata": {
+    "provider": "local-analyzer",
+    "code_length": 32
+  }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `tests` | List of text snippets. |
+| `count` | Length of `tests`, not the number of test functions or cases. Above, one snippet holds two test functions. |
+| `language` | The requested language in lowercase: `python` (default), `javascript` or `typescript`. Other values get a `422` error. |
+| `framework` | The framework in lowercase. Python accepts `pytest` (default) and `unittest`; JavaScript and TypeScript accept `jest` (default), `vitest` and `mocha`. Other values get a `422` error. The choice does not change the local template: Python ones are always pytest-style, and JavaScript and TypeScript ones use Jest-style `describe`/`it`. |
+| `metadata.provider` | `local-analyzer` or `openai-compatible`. |
+| `metadata.model` | Configured model name. Present only with `openai-compatible`. |
+| `metadata.provider_error` | Error text from a failed provider call. Present only when the request fell back to `local-analyzer`. |
+| `metadata.code_length` | Number of characters in the submitted code. |
+
+How many snippets you get depends on who generated them:
+
+- **Local, Python:** one per top-level function or class. Methods do not get their own snippets.
+- **Local, JavaScript and TypeScript:** one per `function name` or `const name = (...)` match outside classes, plus one per public class method, up to six in total.
+- **Local, nothing to generate:** if no match is found or Python code has a syntax error, `tests` holds an explanatory comment and `count` is `1`.
+- **LLM provider:** the whole reply is a single string, so `count` is `1` even if it contains several tests.
+
+### Review snippets before running them
+
+Locally generated snippets are templates, not guaranteed runnable tests. The example above does not import `add`, its call is commented out, and `assert True` passes without checking anything. Add imports, real inputs, the call and meaningful assertions. Templates for `async` functions also need async test support such as `pytest-asyncio`. Review LLM output too before running it.
+
 ## Optional backend environment variables
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `DEVFABRIC_API_HOST` | `127.0.0.1` | Host for direct backend startup |
 | `DEVFABRIC_API_PORT` | `8000` | Port for direct backend startup |
+| `DEVFABRIC_MAX_CODE_LENGTH` | `50000` | Maximum source characters accepted by explain, debug and generate-tests (inclusive). Set a positive decimal integer and restart the API. Invalid values stop startup. |
 | `DEVFABRIC_DEBUG` | `False` | Enables reload in the direct-run configuration |
 | `CORS_ORIGINS` | `*` | Comma-separated allowed browser origins |
 | `OPENAI_API_KEY` | *(unset)* | Optional key for an OpenAI-compatible provider |
@@ -240,6 +296,7 @@ The frontend publishes `sitemap.xml` and `robots.txt` at the site root. The site
 ├── api/                      # API entry point
 ├── app.py                    # FastAPI application and analysis logic
 ├── backend/
+│   ├── js_parser.py          # Dependency-free JavaScript/TypeScript lexer and scanner
 │   └── tests/                # Backend tests
 ├── frontend/                 # React web application
 ├── devfabric-cli/            # Rust CLI scaffold
@@ -253,6 +310,12 @@ The frontend publishes `sitemap.xml` and `robots.txt` at the site root. The site
 ├── SECURITY.md
 └── vercel.json
 ```
+
+### HTTP protocol support
+
+Vercel serves deployments over HTTPS and negotiates HTTP/2 automatically, so DevFabric needs no protocol settings. Vercel's [CDN security documentation](https://vercel.com/docs/cdn-security) does not list HTTP/3 as a supported protocol.
+
+To verify, open the deployment in a browser, open DevTools → **Network**, enable the **Protocol** column and reload. The site's requests should show `h2`.
 
 ## Maintainer and community
 

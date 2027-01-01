@@ -109,7 +109,7 @@ function App() {
     setError('');
   };
 
-  const runAnalysis = useCallback(async ({ code, language, operation, context }, controller = new AbortController()) => {
+  const runAnalysis = useCallback(async ({ code, language, operation, context, framework }, controller = new AbortController()) => {
     if (!code.trim()) {
       setError('Please paste or load a code snippet before running DevFabric.');
       return;
@@ -203,7 +203,7 @@ function App() {
     let controller;
     const schedule = debounce(() => {
       controller = new AbortController();
-      runAnalysis({ code, language, operation, context }, controller);
+      runAnalysis({ code, language, operation, context, framework }, controller);
     }, 400);
     pendingLive.current = schedule;
     schedule();
@@ -212,7 +212,7 @@ function App() {
       controller?.abort();
       if (pendingLive.current === schedule) pendingLive.current = null;
     };
-  }, [liveAnalysis, code, language, operation, context, runAnalysis]);
+  }, [liveAnalysis, code, language, operation, context, framework, runAnalysis]);
 
   useEffect(() => () => {
     activeRequest.current?.abort();
@@ -221,7 +221,7 @@ function App() {
 
   const handleAnalyze = () => {
     pendingLive.current?.cancel();
-    runAnalysis({ code, language, operation, context });
+    runAnalysis({ code, language, operation, context, framework });
   };
 
   const getCopyText = () => {

@@ -1,84 +1,167 @@
 use std::env;
+use std::path::PathBuf;
 
-pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+use anyhow::{bail, Result};
+
+use crate::commands;
+use crate::config::Config;
+
+pub fn run() -> Result<()> {
     let args: Vec<String> = env::args().collect();
+    run_with_args(&args)
+}
 
-    if args.len() < 2 {
+fn run_with_args(args: &[String]) -> Result<()> {
+    let (cli_api_url, explicit_config, rest) = extract_global_flags(&args[1..])?;
+
+    if rest.is_empty() {
         print_help();
         return Ok(());
     }
 
-    match args[1].as_str() {
-        "init" => commands::init()?,
-        "ai" => {
-            if args.len() < 3 {
-                eprintln!("Usage: devfabric ai <prompt>");
-                std::process::exit(1);
-            }
-            commands::ai_command(&args[2..].join(" "))?
-        }
-        "test" => commands::generate_tests()?,
-        "debug" => {
-            if args.len() < 3 {
-                eprintln!("Usage: devfabric debug <error-message>");
-                std::process::exit(1);
-            }
-            commands::debug_command(&args[2..].join(" "))?
-        }
-        "deploy" => commands::deploy()?,
-        _ => {
+    match rest[0].as_str() {
+        "-h" | "--help" | "help" => {
             print_help();
+            Ok(())
+        }
+        "init" => {
+            let mut global = false;
+            let mut init_url = cli_api_url.clone();
+            let mut i = 1;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--global" | "-g" => global = true,
+                    "--api-url" => {
+                        if i + 1 >= rest.len() {
+                            bail!("Option --api-url requires a value");
+                        }
+                        i += 1;
+                        init_url = Some(rest[i].clone());
+                    }
+                    other => bail!("Unknown option for init: {}", other),
+                }
+                i += 1;
+            }
+            commands::init(global, init_url.as_deref())
+        }
+        "config" => handle_config_command(&rest[1..], cli_api_url.as_deref(), explicit_config.as_deref()),
+        "ai" => {
+            if rest.len() < 2 {
+                bail!("Usage: devfabric ai <prompt>");
+            }
+            let config = Config::load(cli_api_url.as_deref(), explicit_config.as_deref())?;
+            commands::ai_command(&rest[1..].join(" "), &config)
+        }
+        "test" => {
+            let config = Config::load(cli_api_url.as_deref(), explicit_config.as_deref())?;
+            commands::generate_tests(&config)
+        }
+        "debug" => {
+            if rest.len() < 2 {
+                bail!("Usage: devfabric debug <error-message>");
+            }
+            let config = Config::load(cli_api_url.as_deref(), explicit_config.as_deref())?;
+            commands::debug_command(&rest[1..].join(" "), &config)
+        }
+        "deploy" => commands::deploy(),
+        other => {
+            eprintln!("Unknown command: {}", other);
+            print_help();
+            std::process::exit(1);
         }
     }
-
-    Ok(())
 }
 
-mod config {
-    pub fn get_api_url() -> String {
-        env::var("DEVFABRIC_API_URL")
-            .unwrap_or_else(|_| "http://localhost:8000".to_string())
+fn handle_config_command(
+    args: &[String],
+    cli_api_url: Option<&str>,
+    explicit_config: Option<&PathBuf>,
+) -> Result<()> {
+    if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help") {
+        print_config_help();
+        return Ok(());
     }
-    pub fn get_api_key() -> Option<String> {
-        env::var("DEVFABRIC_API_KEY").ok()
+
+    match args[0].as_str() {
+        "show" => {
+            let config = Config::load(cli_api_url, explicit_config.map(|p| p.as_path()))?;
+            commands::config_show(&config)
+        }
+        "path" => commands::config_path(),
+        "set-url" => {
+            let mut global = false;
+            let mut url: Option<String> = None;
+            for arg in &args[1..] {
+                if arg == "--global" || arg == "-g" {
+                    global = true;
+                } else if arg.starts_with('-') {
+                    bail!("Unknown option for config set-url: {}", arg);
+                } else if url.is_none() {
+                    url = Some(arg.clone());
+                } else {
+                    bail!("Unexpected argument: {}", arg);
+                }
+            }
+            let url = url.ok_or_else(|| anyhow::anyhow!("Usage: devfabric config set-url [--global] <url>"))?;
+            commands::config_set_url(&url, global)
+        }
+        other => bail!("Unknown config subcommand '{}'. Try 'devfabric config --help'.", other),
     }
 }
 
-mod commands {
-    pub fn init() -> Result<(), Box<dyn std::error::Error>> {
-        println!("Initializing DevFabric...");
-        Ok(())
+fn extract_global_flags(args: &[String]) -> Result<(Option<String>, Option<PathBuf>, Vec<String>)> {
+    let mut cli_api_url: Option<String> = None;
+    let mut explicit_config: Option<PathBuf> = None;
+    let mut rest = Vec::new();
+
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--api-url" && rest.is_empty() {
+            if i + 1 >= args.len() {
+                bail!("Option --api-url requires a value");
+            }
+            i += 1;
+            cli_api_url = Some(args[i].clone());
+        } else if let Some(val) = arg.strip_prefix("--api-url=") {
+            cli_api_url = Some(val.to_string());
+        } else if arg == "--config" && rest.is_empty() {
+            if i + 1 >= args.len() {
+                bail!("Option --config requires a value");
+            }
+            i += 1;
+            explicit_config = Some(PathBuf::from(&args[i]));
+        } else if let Some(val) = arg.strip_prefix("--config=") {
+            explicit_config = Some(PathBuf::from(val));
+        } else {
+            rest.push(arg.clone());
+        }
+        i += 1;
     }
 
-    pub fn ai_command(prompt: &str) -> Result<(), Box<dyn std::error::Error>> {
-        println!("Sending AI query: {}", prompt);
-        Ok(())
-    }
-
-    pub fn generate_tests() -> Result<(), Box<dyn std::error::Error>> {
-        println!("Generating test cases...");
-        Ok(())
-    }
-
-    pub fn debug_command(error: &str) -> Result<(), Box<dyn std::error::Error>> {
-        println!("Debugging: {}", error);
-        Ok(())
-    }
-
-    pub fn deploy() -> Result<(), Box<dyn std::error::Error>> {
-        println!("Deploying locally...");
-        Ok(())
-    }
+    Ok((cli_api_url, explicit_config, rest))
 }
 
 fn print_help() {
     println!("DevFabric CLI - AI Developer Experience Platform");
+    println!("\nGlobal Options:");
+    println!("  --api-url <URL>       Override DevFabric API URL for this invocation");
+    println!("  --config <PATH>       Load a specific JSON configuration file");
     println!("\nCommands:");
-    println!("  init          Initialize DevFabric in current directory");
-    println!("  ai <prompt>   Send AI query about your codebase");
-    println!("  test          Auto-generate test cases");
-    println!("  debug <err>   Debug a specific error message");
-    println!("  deploy        Deploy your project locally");
+    println!("  init [--global]       Create a DevFabric config file (no credentials stored)");
+    println!("  config <subcommand>   Inspect or update endpoint preferences");
+    println!("  ai <prompt>           Send AI query about your codebase");
+    println!("  test                  Auto-generate test cases");
+    println!("  debug <err>           Debug a specific error message");
+    println!("  deploy                Deploy your project locally");
     println!("\nBeta Program: https://devfabric.ai/beta");
     println!("Report Issues: https://github.com/devfabric/issues");
+}
+
+fn print_config_help() {
+    println!("Usage: devfabric config <subcommand>");
+    println!("\nSubcommands:");
+    println!("  show                  Show effective configuration and precedence source");
+    println!("  set-url [--global] <url>  Persist api_url to project or user config");
+    println!("  path                  Show project and user config file locations");
 }

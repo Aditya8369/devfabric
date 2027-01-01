@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import './App.css';
 import {
   buildMarkdownReport,
   buildReportFilename,
   downloadMarkdownFile,
 } from './reportExport';
+import { debounce } from './debounce';
 
 const SAMPLE_SNIPPETS = {
   python: `def fetch_user_scores(users=[]):
@@ -60,9 +61,27 @@ const OPERATIONS = [
   },
 ];
 
+const TEST_FRAMEWORKS = {
+  python: [
+    { value: 'pytest', label: 'pytest' },
+    { value: 'unittest', label: 'unittest' },
+  ],
+  javascript: [
+    { value: 'jest', label: 'Jest' },
+    { value: 'vitest', label: 'Vitest' },
+    { value: 'mocha', label: 'Mocha' },
+  ],
+  typescript: [
+    { value: 'jest', label: 'Jest' },
+    { value: 'vitest', label: 'Vitest' },
+    { value: 'mocha', label: 'Mocha' },
+  ],
+};
+
 function App() {
   const [code, setCode] = useState(SAMPLE_SNIPPETS.python);
   const [language, setLanguage] = useState('python');
+  const [framework, setFramework] = useState('pytest');
   const [operation, setOperation] = useState('explain');
   const [context, setContext] = useState('');
   const [response, setResponse] = useState(null);
@@ -71,12 +90,19 @@ function App() {
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
   const [downloaded, setDownloaded] = useState(false);
+  const [liveAnalysis, setLiveAnalysis] = useState(false);
+  const activeRequest = useRef(null);
+  const pendingLive = useRef(null);
 
   const selectedOp = OPERATIONS.find((op) => op.id === operation) || OPERATIONS[0];
 
   const handleLanguageChange = (e) => {
     const nextLang = e.target.value;
     setLanguage(nextLang);
+    const availableFrameworks = TEST_FRAMEWORKS[nextLang] || TEST_FRAMEWORKS.python;
+    if (!availableFrameworks.some((fw) => fw.value === framework)) {
+      setFramework(availableFrameworks[0].value);
+    }
     setResponse(null);
     setError('');
   };
@@ -86,12 +112,15 @@ function App() {
     setError('');
   };
 
-  const handleAnalyze = async () => {
+  const runAnalysis = useCallback(async ({ code, language, operation, context }, controller = new AbortController()) => {
     if (!code.trim()) {
       setError('Please paste or load a code snippet before running DevFabric.');
       return;
     }
 
+    activeRequest.current?.abort();
+    activeRequest.current = controller;
+    const selectedOp = OPERATIONS.find(op => op.id === operation) || OPERATIONS[0];
     setLoading(true);
     setError('');
     setResponse(null);
@@ -103,7 +132,7 @@ function App() {
         ? {
             code,
             language,
-            framework: language === 'python' ? 'pytest' : 'jest',
+            framework,
           }
         : {
             code,
@@ -117,6 +146,7 @@ function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
+        signal: controller.signal,
       });
 
       const data = await res.json().catch(() => ({}));
@@ -131,16 +161,49 @@ function App() {
         throw new Error(detail);
       }
 
-      setResultType(operation);
-      setResponse(data);
+      if (!controller.signal.aborted && activeRequest.current === controller) {
+        setResultType(operation);
+        setResponse(data);
+      }
     } catch (err) {
-      setError(
-        err.message ||
-          'Unable to reach the DevFabric API. Make sure the backend server is running.'
-      );
+      if (!controller.signal.aborted && activeRequest.current === controller) {
+        setError(
+          err.message ||
+            'Unable to reach the DevFabric API. Make sure the backend server is running.'
+        );
+      }
     } finally {
-      setLoading(false);
+      if (activeRequest.current === controller) {
+        activeRequest.current = null;
+        setLoading(false);
+      }
     }
+  }, []);
+
+  useEffect(() => {
+    if (!liveAnalysis || !code.trim()) return undefined;
+    let controller;
+    const schedule = debounce(() => {
+      controller = new AbortController();
+      runAnalysis({ code, language, operation, context }, controller);
+    }, 400);
+    pendingLive.current = schedule;
+    schedule();
+    return () => {
+      schedule.cancel();
+      controller?.abort();
+      if (pendingLive.current === schedule) pendingLive.current = null;
+    };
+  }, [liveAnalysis, code, language, operation, context, runAnalysis]);
+
+  useEffect(() => () => {
+    activeRequest.current?.abort();
+    activeRequest.current = null;
+  }, []);
+
+  const handleAnalyze = () => {
+    pendingLive.current?.cancel();
+    runAnalysis({ code, language, operation, context });
   };
 
   const getCopyText = () => {
@@ -152,6 +215,27 @@ function App() {
       return (response.tests || []).join('\n\n');
     }
     return (response.issues || []).join('\n');
+  };
+
+  const getTestFilename = (lang) => {
+    if (lang === 'python') return 'test_generated.py';
+    if (lang === 'typescript') return 'generated.test.ts';
+    if (lang === 'javascript') return 'generated.test.js';
+    return 'generated_tests.txt';
+  };
+
+  const handleDownloadTests = () => {
+    const text = (response?.tests || []).join('\n\n');
+    if (!text) return;
+    const blob = new Blob([`${text}\n`], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = getTestFilename(response.language || language);
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
   };
 
   const handleCopy = async () => {
@@ -197,6 +281,22 @@ function App() {
   return (
     <div className="app">
       <header className="hero" id="top">
+        <picture className="hero-mark">
+          <source
+            type="image/webp"
+            srcSet={`${process.env.PUBLIC_URL || ''}/images/devfabric-mark-96.webp 96w, ${process.env.PUBLIC_URL || ''}/images/devfabric-mark-192.webp 192w`}
+            sizes="48px"
+          />
+          <img
+            src={`${process.env.PUBLIC_URL || ''}/images/devfabric-mark-96.png`}
+            srcSet={`${process.env.PUBLIC_URL || ''}/images/devfabric-mark-96.png 96w, ${process.env.PUBLIC_URL || ''}/images/devfabric-mark-192.png 192w`}
+            sizes="48px"
+            width="48"
+            height="48"
+            alt=""
+            decoding="async"
+          />
+        </picture>
         <h1>DevFabric</h1>
         <p className="subtitle">
           Open-source AI-powered Developer Experience Platform for code understanding,
@@ -205,7 +305,7 @@ function App() {
       </header>
 
       <main className="container">
-        <section className="card" id="operations">
+        <section className="card shadow-md" id="operations">
           <div className="card-header">
             <h2>1. Choose Operation</h2>
           </div>
@@ -214,7 +314,7 @@ function App() {
               <button
                 key={op.id}
                 type="button"
-                className={`op-card ${operation === op.id ? 'active' : ''}`}
+                className={`op-card shadow-sm shadow-interactive ${operation === op.id ? 'active' : ''}`}
                 onClick={() => setOperation(op.id)}
                 aria-pressed={operation === op.id}
               >
@@ -225,7 +325,7 @@ function App() {
           </div>
         </section>
 
-        <section className="card">
+        <section className="card shadow-md">
           <div className="card-header">
             <h2>2. Source Code</h2>
             <div className="controls">
@@ -238,6 +338,19 @@ function App() {
                 <option value="javascript">JavaScript</option>
                 <option value="typescript">TypeScript</option>
               </select>
+              {operation === 'generate-tests' && (
+                <select
+                  aria-label="Test framework"
+                  value={framework}
+                  onChange={(e) => setFramework(e.target.value)}
+                >
+                  {(TEST_FRAMEWORKS[language] || TEST_FRAMEWORKS.python).map((fw) => (
+                    <option key={fw.value} value={fw.value}>
+                      {fw.label}
+                    </option>
+                  ))}
+                </select>
+              )}
               <button type="button" className="btn-secondary" onClick={handleLoadSample}>
                 Load Sample
               </button>
@@ -252,6 +365,14 @@ function App() {
             rows={12}
             spellCheck={false}
           />
+
+          <label className="live-analysis-option">
+            <input type="checkbox" checked={liveAnalysis} onChange={e => setLiveAnalysis(e.target.checked)} />
+            Live analysis
+          </label>
+          <p className="live-analysis-note">
+            When enabled, code is sent for analysis after you pause typing.
+          </p>
 
           {operation !== 'generate-tests' && (
             <div className="context-row">
@@ -272,8 +393,16 @@ function App() {
               className="btn-primary"
               onClick={handleAnalyze}
               disabled={loading}
+              aria-busy={loading}
             >
-              {loading ? 'Analyzing...' : `Run ${selectedOp.label}`}
+              {loading ? (
+                <span className="btn-loading">
+                  <span className="spinner" aria-hidden="true" />
+                  <span>Analyzing...</span>
+                </span>
+              ) : (
+                `Run ${selectedOp.label}`
+              )}
             </button>
           </div>
         </section>
@@ -284,14 +413,45 @@ function App() {
           </div>
         )}
 
+        {loading && (
+          <section
+            className="card response skeleton-card"
+            aria-busy="true"
+            aria-label="Loading analysis result"
+          >
+            <div className="card-header">
+              <div className="response-title">
+                <div className="skeleton skeleton-title" />
+                <div className="skeleton skeleton-badge" />
+              </div>
+              <div className="skeleton skeleton-btn" />
+            </div>
+            <div className="skeleton-body">
+              <div className="skeleton skeleton-line skeleton-line-full" />
+              <div className="skeleton skeleton-line skeleton-line-long" />
+              <div className="skeleton skeleton-line skeleton-line-medium" />
+              <div className="skeleton skeleton-line skeleton-line-short" />
+            </div>
+          </section>
+        )}
+
         {response && (
-          <section className="card response" aria-live="polite">
+          <section className="card response shadow-md" aria-live="polite">
             <div className="card-header">
               <div className="response-title">
                 <h2>Result</h2>
                 <span className="provider-badge">{providerLabel}</span>
               </div>
-              <div className="controls">
+              <div className="response-actions">
+                {resultType === 'generate-tests' && (response.tests || []).length > 0 && (
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={handleDownloadTests}
+                  >
+                    Download Tests
+                  </button>
+                )}
                 <button type="button" className="btn-secondary" onClick={handleCopy}>
                   {copied ? 'Copied!' : 'Copy Output'}
                 </button>
@@ -344,7 +504,7 @@ function App() {
                 ) : (
                   <div className="issue-list">
                     {(response.details || []).map((item, index) => (
-                      <div className={`issue-item severity-${item.severity}`} key={index}>
+                      <div className={`issue-item shadow-sm severity-${item.severity}`} key={index}>
                         <div className="issue-meta">
                           <span className="severity-pill">{item.severity.toUpperCase()}</span>
                           {item.line && <span className="line-pill">Line {item.line}</span>}
@@ -405,11 +565,11 @@ function App() {
                 </li>
                 <li>
                   <a
-                    href="https://github.com/deepikagandla7456/devfabric/blob/main/.github/CONTRIBUTING.md"
+                    href="https://github.com/deepikagandla7456/devfabric/blob/main/CONTRIBUTING.md"
                     target="_blank"
                     rel="noopener noreferrer"
                   >
-                    Contributing
+                    Contributing Guide
                   </a>
                 </li>
                 <li>
@@ -418,7 +578,7 @@ function App() {
                     target="_blank"
                     rel="noopener noreferrer"
                   >
-                    Report an issue
+                    GitHub Issues
                   </a>
                 </li>
               </ul>
@@ -429,12 +589,21 @@ function App() {
               <ul>
                 <li>
                   <a href="/docs" target="_blank" rel="noopener noreferrer">
-                    API documentation
+                    API Docs
                   </a>
                 </li>
                 <li>
                   <a href="/api/health" target="_blank" rel="noopener noreferrer">
-                    API health
+                    API Health
+                  </a>
+                </li>
+                <li>
+                  <a
+                    href="https://github.com/deepikagandla7456/devfabric/blob/main/LICENSE"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    MIT License
                   </a>
                 </li>
               </ul>

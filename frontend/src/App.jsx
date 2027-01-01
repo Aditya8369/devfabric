@@ -276,6 +276,7 @@ function App() {
   };
   const [downloaded, setDownloaded] = useState(false);
   const [liveAnalysis, setLiveAnalysis] = useState(false);
+  const [severityFilter, setSeverityFilter] = useState('all');
   const [streaming, setStreaming] = useState(false);
   const [streamActive, setStreamActive] = useState(false);
   const activeRequest = useRef(null);
@@ -471,6 +472,7 @@ function App() {
     setExampleId(example.id);
     setResponse(null);
     setError('');
+    setSeverityFilter('all');
   };
 
   const handleLoadSample = () => {
@@ -545,6 +547,7 @@ function App() {
     sourceLineRefs.current = {};
     findingButtonRefs.current = [];
     setCopied(false);
+    setSeverityFilter('all');
     setCopiedBlockIndex(null);
     if (copyBlockTimerRef.current) {
       clearTimeout(copyBlockTimerRef.current);
@@ -896,6 +899,27 @@ function App() {
     : isFallback
       ? 'Local Static Analyzer (Fallback)'
       : 'Local Static Analyzer';
+
+  const debugDetails =
+    resultType === 'debug' && Array.isArray(response?.details) ? response.details : [];
+  const severityCounts = debugDetails.reduce(
+    (acc, item) => {
+      const level = (item.severity || '').toLowerCase();
+      if (level in acc) acc[level] += 1;
+      return acc;
+    },
+    { error: 0, warning: 0, info: 0 }
+  );
+  const filteredDebugDetails =
+    severityFilter === 'all'
+      ? debugDetails
+      : debugDetails.filter((item) => (item.severity || '').toLowerCase() === severityFilter);
+  const severityOptions = [
+    { id: 'all', label: 'All', count: debugDetails.length },
+    { id: 'error', label: 'Error', count: severityCounts.error },
+    { id: 'warning', label: 'Warning', count: severityCounts.warning },
+    { id: 'info', label: 'Info', count: severityCounts.info },
+  ];
 
   return (
     <div className="app">
@@ -1458,6 +1482,39 @@ function App() {
                     Looks clean — no obvious bugs or issues found.
                   </div>
                 ) : (
+                  <>
+                    <div className="filter-pills" role="group" aria-label="Filter issues by severity">
+                      {severityOptions.map((option) => (
+                        <button
+                          key={option.id}
+                          type="button"
+                          className={`filter-pill ${severityFilter === option.id ? 'active' : ''}`}
+                          onClick={() => setSeverityFilter(option.id)}
+                          aria-pressed={severityFilter === option.id}
+                        >
+                          {option.label} <span className="filter-count">{option.count}</span>
+                        </button>
+                      ))}
+                    </div>
+                    {filteredDebugDetails.length === 0 ? (
+                      <p className="result-meta">No {severityFilter} issues found.</p>
+                    ) : (
+                      <div className="issue-list">
+                        {filteredDebugDetails.map((item, index) => (
+                          <div className={`issue-item shadow-sm severity-${item.severity}`} key={index}>
+                            <div className="issue-meta">
+                              <span className="severity-pill">{item.severity.toUpperCase()}</span>
+                              {item.line && <span className="line-pill">Line {item.line}</span>}
+                            </div>
+                            <p className="issue-message">{item.message}</p>
+                            {item.suggestion && (
+                              <p className="issue-suggestion">Fix: {item.suggestion}</p>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </>
                   <div className="issue-list">
                     {(result.data.details || []).map((item, index) => (
                       <div className={`issue-item severity-${item.severity}`} key={index}>

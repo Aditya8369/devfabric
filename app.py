@@ -540,6 +540,10 @@ def _skip_ws(code: str, idx: int) -> int:
     return idx
 
 
+_JS_IDENT = r"(?:[^\W\d]|\$)[\w$]*"
+_JS_IDENT_RE = re.compile(_JS_IDENT)
+
+
 def _is_arrow_function_rhs(code: str, idx: int) -> tuple[bool, bool]:
     """Return ``(is_arrow, is_async)`` if ``code[idx:]`` starts an arrow-function expression."""
     n = len(code)
@@ -578,15 +582,15 @@ def _is_arrow_function_rhs(code: str, idx: int) -> tuple[bool, bool]:
                 elif depth == 0:
                     if code.startswith("=>", idx):
                         return True, is_async
-                    if ch in ";\n":
+                    if ch == ";":
                         return False, False
                 idx += 1
             return False, False
         return code.startswith("=>", idx), is_async
 
-    ident_match = re.match(r"[A-Za-z_$][\w$]*", code[idx:])
+    ident_match = _JS_IDENT_RE.match(code, idx)
     if ident_match:
-        idx = _skip_ws(code, idx + ident_match.end())
+        idx = _skip_ws(code, ident_match.end())
         return code.startswith("=>", idx), is_async
 
     return False, False
@@ -601,18 +605,18 @@ def _discover_js_ts_functions(
     ranges = class_ranges or []
     matches: list[tuple[int, str, bool]] = []
 
-    for m in re.finditer(r"(async\s+)?\bfunction\b\s*\*?\s*([A-Za-z_$][\w$]*)", masked):
-        pos = m.start()
+    for m in re.finditer(rf"(async\s+)?\bfunction\b(?:\s*\*\s*|\s+)({_JS_IDENT})", masked):
+        pos = m.start(2)
         if any(start <= pos < end for start, end in ranges):
             continue
         matches.append((pos, m.group(2), bool(m.group(1))))
 
     decl_pattern = re.compile(
-        r"(?:^|[;\n{}])\s*(?:(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)|(?:module\.)?exports\.([A-Za-z_$][\w$]*))"
+        rf"(?:^|[;\n{{}}])[ \t]*(?:(?:export[ \t]+)?(?:const|let|var)[ \t]+({_JS_IDENT})|(?:module\.)?exports\.({_JS_IDENT}))"
     )
     n = len(masked)
     for m in decl_pattern.finditer(masked):
-        decl_pos = m.start()
+        decl_pos = m.start(1) if m.group(1) is not None else m.start(2)
         if any(start <= decl_pos < end for start, end in ranges):
             continue
         name = m.group(1) or m.group(2)
@@ -632,7 +636,7 @@ def _discover_js_ts_functions(
                 elif depth == 0:
                     if ch == "=" and not masked.startswith("=>", pos) and not masked.startswith("==", pos):
                         break
-                    if ch in ";\n":
+                    if ch == ";":
                         pos = n
                         break
                 pos += 1

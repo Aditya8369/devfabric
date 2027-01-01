@@ -233,3 +233,36 @@ def test_generate_tests_defaults_framework_by_language():
     )
     assert res.status_code == 200
     assert res.json()["framework"] == "jest"
+
+
+def test_generate_tests_handles_multiline_ts_unicode_class_boundary_and_newlines():
+    import time
+
+    code = """
+class EmptyClass {}
+export const afterClass = () => 1;
+export const multilineReturn = (x: number):
+number => x;
+const multilineVarType:
+(x: number) => number = x => x;
+export function 加(a, b) { return a + b; }
+export const π = (x) => x;
+"""
+    response = client.post(
+        "/api/ai/generate-tests",
+        json={"code": code, "language": "typescript", "framework": "vitest"},
+    )
+    assert response.status_code == 200
+    joined = "\n".join(response.json()["tests"])
+    for target in ("afterClass", "multilineReturn", "multilineVarType", "加", "π"):
+        assert f"describe('{target}'" in joined
+
+    newline_heavy = "/*" + "\n" * 8000 + "*/\nconsole.log(1);"
+    start = time.monotonic()
+    perf_res = client.post(
+        "/api/ai/generate-tests",
+        json={"code": newline_heavy, "language": "javascript", "framework": "jest"},
+    )
+    elapsed = time.monotonic() - start
+    assert perf_res.status_code == 200
+    assert elapsed < 1.0

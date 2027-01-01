@@ -49,6 +49,15 @@ body {
   margin-bottom: 10px;
 }
 
+.hero-mark {
+  display: inline-block;
+  margin-bottom: 8px;
+}
+
+.hero-mark img {
+  display: block;
+}
+
 .subtitle {
   max-width: 680px;
   margin: 0 auto;

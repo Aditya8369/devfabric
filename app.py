@@ -606,6 +606,7 @@ def analyze_snippet(
     if provider_error:
         metadata["fallback"] = True
         metadata["provider_error"] = provider_error
+        analysis += f"\n\n> Note: {provider_error} (fell back to the local static analyzer)."
 
     return analysis, suggestions, metadata
 

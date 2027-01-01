@@ -37,6 +37,8 @@ from backend.js_parser import (
 
 from backend.auth import is_auth_enabled, require_api_key
 
+from backend.rate_limit import enforce_rate_limit
+
 # Load local .env file if present (does not override existing env vars)
 load_dotenv()
 
@@ -515,6 +517,7 @@ async def health():
     }
 
 
+@app.post("/api/ai/explain", response_model=AIResponse, dependencies=[Depends(enforce_rate_limit)])
 @app.post(
     "/api/ai/explain",
     response_model=AIResponse,
@@ -579,6 +582,7 @@ async def explain_code(query: CodeQuery):
         raise HTTPException(status_code=500, detail=f"Analysis failed: {exc}") from exc
 
 
+@app.post("/api/ai/generate-tests", response_model=TestGenerationResponse, dependencies=[Depends(enforce_rate_limit)])
 @app.post(
     "/api/ai/generate-tests",
     response_model=TestGenerationResponse,
@@ -611,6 +615,7 @@ async def generate_tests(test_req: TestGeneration):
         raise HTTPException(status_code=500, detail=f"Test generation failed: {exc}") from exc
 
 
+@app.post("/api/ai/debug", response_model=DebugResponse, dependencies=[Depends(enforce_rate_limit)])
 @app.post(
     "/api/ai/debug",
     response_model=DebugResponse,

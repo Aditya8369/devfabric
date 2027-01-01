@@ -790,6 +790,7 @@ function App() {
         storageWarning={storageWarning}
       />
       <main className="container">
+        <section className="card" id="operations" aria-labelledby="operations-heading">
         <FeaturesSection
           onSelect={(id) => {
             setOperation(id);
@@ -804,10 +805,24 @@ function App() {
         <section className="card" id="operations" tabIndex={-1} aria-label="Choose operation">
         <section className="card shadow-md" id="operations">
           <div className="card-header">
-            <h2>1. Choose Operation</h2>
+            <h2 id="operations-heading">1. Choose Operation</h2>
           </div>
           <div className="op-grid" role="radiogroup" aria-label="Analysis operation">
             {OPERATIONS.map((op) => (
+              <label key={op.id} className={`op-card ${operation === op.id ? 'active' : ''}`}>
+                <input
+                  className="op-radio"
+                  type="radio"
+                  name="operation"
+                  value={op.id}
+                  checked={operation === op.id}
+                  onChange={() => setOperation(op.id)}
+                  aria-labelledby={`operation-${op.id}-title`}
+                  aria-describedby={`operation-${op.id}-description`}
+                />
+                <span className="op-title" id={`operation-${op.id}-title`}>{op.label}</span>
+                <span className="op-desc" id={`operation-${op.id}-description`}>{op.description}</span>
+              </label>
               <button
                 key={op.id}
                 id={`operation-${op.id}`}
@@ -826,9 +841,10 @@ function App() {
           </div>
         </section>
 
+        <section className="card" aria-labelledby="source-heading">
         <section className="card shadow-md">
           <div className="card-header">
-            <h2>2. Source Code</h2>
+            <h2 id="source-heading">2. Source Code</h2>
             <div className="controls">
               <select
                 className="transition-interactive"
@@ -1005,6 +1021,15 @@ function App() {
           </div>
         )}
 
+        <span className="sr-only" role="status">
+          {copied ? 'Output copied to clipboard.' : loading ? 'Analyzing.' : response ? 'Analysis complete.' : ''}
+        </span>
+
+        {response && (
+          <section className="card response" aria-labelledby="result-heading">
+            <div className="card-header">
+              <div className="response-title">
+                <h2 id="result-heading">Result</h2>
         {result && (
           <section
             className={`card response ${isResultOutdated ? 'is-outdated' : ''}`}

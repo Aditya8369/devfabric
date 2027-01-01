@@ -221,6 +221,28 @@ Press **Ctrl+C** in each terminal to stop its service independently.
 | `POST` | `/api/ai/explain/stream` | Stream explanation text as server-sent events |
 | `POST` | `/api/ai/debug` | Report selected potential issues |
 | `POST` | `/api/ai/generate-tests` | Generate test snippets |
+| `POST` | `/api/ai/docstring` | Generate Python docstrings and JSDoc comments |
+
+The API accepts Python, JavaScript, and TypeScript code. See `/docs` for request and response schemas.
+
+### Generate documentation
+
+Send source code to `POST /api/ai/docstring` with the `code`,
+`language`, and optional `style` fields.
+
+| Language | Supported styles | Default |
+| --- | --- | --- |
+| Python | `google`, `numpy` | `google` |
+| JavaScript | `jsdoc` | `jsdoc` |
+| TypeScript | `jsdoc` | `jsdoc` |
+
+The local generator extracts function and class signatures and creates
+editable documentation templates. An optional LLM provider can supply
+more descriptive documentation. If the provider fails, the endpoint
+returns the local templates.
+
+JavaScript and TypeScript extraction supports common declarations and
+may not recognize complex signatures or destructured parameters.
 | `POST` | `/api/jobs/analyze` | Submit an asynchronous background analysis job (`202`) |
 | `GET` | `/api/jobs` | List tracked background jobs and resource bounds |
 | `GET` | `/api/jobs/{job_id}` | Retrieve job progress, status, and terminal result or error |

@@ -208,6 +208,22 @@ function App() {
   return (
     <div className="app">
       <header className="hero" id="top">
+        <picture className="hero-mark">
+          <source
+            type="image/webp"
+            srcSet={`${process.env.PUBLIC_URL || ''}/images/devfabric-mark-96.webp 96w, ${process.env.PUBLIC_URL || ''}/images/devfabric-mark-192.webp 192w`}
+            sizes="48px"
+          />
+          <img
+            src={`${process.env.PUBLIC_URL || ''}/images/devfabric-mark-96.png`}
+            srcSet={`${process.env.PUBLIC_URL || ''}/images/devfabric-mark-96.png 96w, ${process.env.PUBLIC_URL || ''}/images/devfabric-mark-192.png 192w`}
+            sizes="48px"
+            width="48"
+            height="48"
+            alt=""
+            decoding="async"
+          />
+        </picture>
         <h1>DevFabric</h1>
         <p className="subtitle">
           Open-source AI-powered Developer Experience Platform for code understanding,

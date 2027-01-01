@@ -130,6 +130,7 @@ Open `http://localhost:3000` to use DevFabric. The API runs at `http://127.0.0.1
 | --- | --- | --- |
 | `GET` | `/` | Service information and endpoint list |
 | `GET` | `/api/health` | Health and version information |
+| `GET` | `/api/ai/capabilities` | Supported languages, operations, and test frameworks |
 | `POST` | `/api/ai/explain` | Explain code and return quality suggestions |
 | `POST` | `/api/ai/debug` | Report selected potential issues |
 | `POST` | `/api/ai/generate-tests` | Generate test snippets |

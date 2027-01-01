@@ -777,6 +777,243 @@ def _explain_python_locally(code: str, query: str, context: str) -> tuple[str, l
     return "\n".join(parts), suggestions
 
 
+def _skip_balanced(code: str, idx: int, open_ch: str, close_ch: str) -> int:
+    """Advance past a balanced delimiter pair starting at ``idx``, or return -1."""
+    if idx >= len(code) or code[idx] != open_ch:
+        return -1
+    depth = 0
+    i = idx
+    n = len(code)
+    while i < n:
+        ch = code[i]
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return -1
+
+
+def _skip_ws(code: str, idx: int) -> int:
+    """Return index of next non-whitespace character."""
+    n = len(code)
+    while idx < n and code[idx].isspace():
+        idx += 1
+    return idx
+
+
+_JS_IDENT_RE = re.compile(r"(?:[^\W\d]|\$)[\w$]*")
+_JS_FUNCTION_RE = re.compile(r"(async\s+)?\bfunction\b(?:\s*\*\s*|\s+)((?:[^\W\d]|\$)[\w$]*)")
+_JS_DECL_RE = re.compile(
+    r"(?:^|[;\n{}])[ \t]*(?:(?:export\s+)?(?:const|let|var)\s+((?:[^\W\d]|\$)[\w$]*)|(?:module\.)?exports\.((?:[^\W\d]|\$)[\w$]*))"
+)
+
+
+def _skip_generic_angles(code: str, idx: int, limit: int) -> int:
+    """Advance past ``<...>`` generic parameters, ignoring ``>`` in ``=>``."""
+    if idx >= limit or code[idx] != "<":
+        return -1
+    depth = 0
+    i = idx
+    while i < limit:
+        ch = code[i]
+        if ch == "<":
+            depth += 1
+        elif ch == ">":
+            if i > 0 and code[i - 1] == "=":
+                pass
+            else:
+                depth -= 1
+                if depth == 0:
+                    return i + 1
+        i += 1
+    return -1
+
+
+def _is_arrow_function_rhs(
+    code: str,
+    idx: int,
+    limit: int | None = None,
+    paren_match: dict[int, int] | None = None,
+    paren_has_comma: set[int] | None = None,
+) -> tuple[bool, bool]:
+    """Return ``(is_arrow, is_async)`` if ``code[idx:limit]`` starts an arrow-function expression."""
+    n = len(code) if limit is None else min(limit, len(code))
+    while True:
+        while idx < n and code[idx].isspace():
+            idx += 1
+        is_async = False
+
+        if code.startswith("async", idx) and (idx + 5 == n or not (code[idx + 5].isalnum() or code[idx + 5] in "_$")):
+            after_async = idx + 5
+            while after_async < n and code[after_async].isspace():
+                after_async += 1
+            if not code.startswith("=>", after_async):
+                is_async = True
+                idx = after_async
+
+        if idx < n and code[idx] == "<":
+            idx = _skip_generic_angles(code, idx, n)
+            if idx == -1:
+                return False, False
+            while idx < n and code[idx].isspace():
+                idx += 1
+
+        if idx < n and code[idx] == "(":
+            close_idx = (
+                paren_match.get(idx, -1)
+                if paren_match is not None
+                else _skip_balanced(code[:n], idx, "(", ")")
+            )
+            if close_idx == -1 or close_idx > n:
+                return False, False
+            after_paren = close_idx
+            while after_paren < n and code[after_paren].isspace():
+                after_paren += 1
+            if code.startswith("=>", after_paren):
+                return True, is_async
+            if after_paren < n and code[after_paren] == ":":
+                scan = after_paren + 1
+                depth = 0
+                while scan < n:
+                    ch = code[scan]
+                    if ch in "({[<":
+                        depth += 1
+                    elif ch in ")}]>":
+                        if ch == ">" and scan > 0 and code[scan - 1] == "=":
+                            pass
+                        elif depth > 0:
+                            depth -= 1
+                    elif depth == 0:
+                        if code.startswith("=>", scan):
+                            return True, is_async
+                        if ch == ";":
+                            return False, False
+                    scan += 1
+                return False, False
+            # Unwrap grouping parentheses only when they enclose the complete candidate expression.
+            if (
+                not is_async
+                and (after_paren >= n or code[after_paren] in ";\n}")
+                and (paren_has_comma is None or idx not in paren_has_comma)
+            ):
+                idx += 1
+                n = close_idx - 1
+                continue
+            return False, False
+
+        ident_match = _JS_IDENT_RE.match(code, idx, n)
+        if ident_match:
+            after_ident = ident_match.end()
+            while after_ident < n and code[after_ident].isspace():
+                after_ident += 1
+            return code.startswith("=>", after_ident), is_async
+
+        return False, False
+
+
+def _discover_js_ts_functions(
+    code: str,
+    class_ranges: list[tuple[int, int]] | None = None,
+) -> list[dict[str, Any]]:
+    """Discover named function declarations and exported/named arrow functions in JS/TS."""
+    masked = _mask_js_ts_comments_and_strings(code)
+    ranges = class_ranges or []
+    matches: list[tuple[int, str, bool]] = []
+
+    for m in _JS_FUNCTION_RE.finditer(masked):
+        pos = m.start(2)
+        if any(start <= pos < end for start, end in ranges):
+            continue
+        matches.append((pos, m.group(2), bool(m.group(1))))
+
+    n = len(masked)
+    paren_match: dict[int, int] = {}
+    paren_has_comma: set[int] = set()
+    depth_at: list[int] = [0] * (n + 1)
+    delim_stack: list[list[Any]] = []
+    depth = 0
+    for i, ch in enumerate(masked):
+        depth_at[i] = depth
+        if ch in "({[":
+            delim_stack.append([ch, i, False])
+            depth += 1
+        elif ch == ",":
+            if delim_stack:
+                delim_stack[-1][2] = True
+        elif ch in ")}]":
+            if delim_stack:
+                open_ch, open_idx, has_comma = delim_stack.pop()
+                if open_ch == "(" and ch == ")":
+                    paren_match[open_idx] = i + 1
+                    if has_comma:
+                        paren_has_comma.add(open_idx)
+            if depth > 0:
+                depth -= 1
+
+    decl_matches = list(_JS_DECL_RE.finditer(masked))
+    next_limit = [n] * len(decl_matches)
+    limit_stack: list[int] = []
+    for idx, m in enumerate(decl_matches):
+        d = depth_at[m.start()]
+        while limit_stack and depth_at[decl_matches[limit_stack[-1]].start()] >= d:
+            next_limit[limit_stack.pop()] = m.start()
+        limit_stack.append(idx)
+
+    for idx, m in enumerate(decl_matches):
+        decl_pos = m.start(1) if m.group(1) is not None else m.start(2)
+        if any(start <= decl_pos < end for start, end in ranges):
+            continue
+        name = m.group(1) or m.group(2)
+        scan_limit = next_limit[idx]
+        pos = _skip_ws(masked, m.end())
+        if pos < scan_limit and masked[pos] == ":":
+            pos += 1
+            ann_depth = 0
+            while pos < scan_limit:
+                ch = masked[pos]
+                if ch in "({[<":
+                    ann_depth += 1
+                elif ch in ")}]>":
+                    if ch == ">" and pos > 0 and masked[pos - 1] == "=":
+                        pass
+                    elif ann_depth > 0:
+                        ann_depth -= 1
+                elif ann_depth == 0:
+                    if ch == "=" and not masked.startswith("=>", pos) and not masked.startswith("==", pos):
+                        break
+                    if ch == ";":
+                        pos = scan_limit
+                        break
+                pos += 1
+        if (
+            pos < scan_limit
+            and masked[pos] == "="
+            and not masked.startswith("=>", pos)
+            and not masked.startswith("==", pos)
+        ):
+            is_arrow, is_async = _is_arrow_function_rhs(
+                masked,
+                pos + 1,
+                limit=scan_limit,
+                paren_match=paren_match,
+                paren_has_comma=paren_has_comma,
+            )
+            if is_arrow:
+                matches.append((decl_pos, name, is_async))
+
+    matches.sort(key=lambda item: item[0])
+    seen: set[str] = set()
+    ordered: list[dict[str, Any]] = []
+    for _, name, is_async in matches:
+        if name not in seen:
+            seen.add(name)
+            ordered.append({"name": name, "is_async": is_async})
+    return ordered
+
+
 def _format_class_summary(info: ClassInfo) -> str:
     """Render a class entry for the local analyzer report."""
     prefix = "abstract " if info.is_abstract else ""
@@ -1242,21 +1479,7 @@ def generate_test_cases(code: str, language: str, framework: str) -> tuple[list[
             )
     else:
         class_methods, class_ranges = _extract_ts_class_methods(code)
-        masked = _mask_js_ts_comments_and_strings(code)
-        targets: list[dict[str, Any]] = []
-
-        for match in re.finditer(
-            r"(?:(?:async\s+)?function\s+(\w+)|const\s+(\w+)\s*=\s*(async\s*)?\()",
-            masked,
-        ):
-            pos = match.start()
-            if any(start <= pos < end for start, end in class_ranges):
-                continue
-            name = match.group(1) or match.group(2)
-            if name:
-                is_async = bool(match.group(3)) or match.group(0).lstrip().startswith("async ")
-                targets.append({"name": name, "is_async": is_async})
-
+        targets = _discover_js_ts_functions(code, class_ranges=class_ranges)
         targets.extend(class_methods)
 
         for idx, target in enumerate(targets[:6]):

@@ -18,7 +18,7 @@ import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 # Load local .env file if present (does not override existing env vars)
 load_dotenv()
@@ -38,6 +38,56 @@ CORS_ORIGINS = ["*"] if _raw_cors == "*" else [o.strip() for o in _raw_cors.spli
 
 MAX_CODE_LENGTH = 50_000
 
+# Single source of truth for analyzer capabilities and request validation.
+SUPPORTED_TEST_FRAMEWORKS: dict[str, tuple[str, ...]] = {
+    "python": ("pytest", "unittest"),
+    "javascript": ("jest", "vitest", "mocha"),
+    "typescript": ("jest", "vitest", "mocha"),
+}
+SUPPORTED_LANGUAGES: tuple[str, ...] = tuple(SUPPORTED_TEST_FRAMEWORKS.keys())
+
+ANALYZER_OPERATIONS: tuple[dict[str, str], ...] = (
+    {
+        "id": "explain",
+        "key": "explain",
+        "method": "POST",
+        "endpoint": "/api/ai/explain",
+        "description": "Explain code functionality and suggest code quality improvements.",
+    },
+    {
+        "id": "generate-tests",
+        "key": "generate_tests",
+        "method": "POST",
+        "endpoint": "/api/ai/generate-tests",
+        "description": "Generate unit test stubs and edge-case templates for submitted code.",
+    },
+    {
+        "id": "debug",
+        "key": "debug",
+        "method": "POST",
+        "endpoint": "/api/ai/debug",
+        "description": "Analyze code for potential bugs, anti-patterns, and syntax errors.",
+    },
+)
+
+
+def _validate_non_empty_code(value: str) -> str:
+    """Validate that submitted source code is non-empty and within size limits."""
+    if not value or not value.strip():
+        raise ValueError("Source code must not be empty.")
+    if len(value) > MAX_CODE_LENGTH:
+        raise ValueError(f"Source code exceeds maximum length of {MAX_CODE_LENGTH} characters.")
+    return value
+
+
+def _normalize_language(value: str) -> str:
+    """Normalize and validate a source language against SUPPORTED_LANGUAGES."""
+    normalized = value.strip().lower()
+    if normalized not in SUPPORTED_LANGUAGES:
+        supported = ", ".join(SUPPORTED_LANGUAGES)
+        raise ValueError(f"Unsupported language '{value}'. Supported languages: {supported}.")
+    return normalized
+
 
 # --- Pydantic Models ---
 class CodeQuery(BaseModel):
@@ -51,11 +101,12 @@ class CodeQuery(BaseModel):
     @field_validator("code")
     @classmethod
     def validate_code(cls, value: str) -> str:
-        if not value or not value.strip():
-            raise ValueError("Source code must not be empty.")
-        if len(value) > MAX_CODE_LENGTH:
-            raise ValueError(f"Source code exceeds maximum length of {MAX_CODE_LENGTH} characters.")
-        return value
+        return _validate_non_empty_code(value)
+
+    @field_validator("language")
+    @classmethod
+    def validate_language(cls, value: str) -> str:
+        return _normalize_language(value)
 
 
 class AIResponse(BaseModel):
@@ -72,16 +123,34 @@ class TestGeneration(BaseModel):
 
     language: str = Field("python", description="Programming language")
     code: str = Field(..., description="Source code to generate tests for")
-    framework: str = Field("pytest", description="Testing framework (e.g. pytest, jest)")
+    framework: Optional[str] = Field(None, description="Testing framework (e.g. pytest, jest)")
 
     @field_validator("code")
     @classmethod
     def validate_code(cls, value: str) -> str:
-        if not value or not value.strip():
-            raise ValueError("Source code must not be empty.")
-        if len(value) > MAX_CODE_LENGTH:
-            raise ValueError(f"Source code exceeds maximum length of {MAX_CODE_LENGTH} characters.")
-        return value
+        return _validate_non_empty_code(value)
+
+    @field_validator("language")
+    @classmethod
+    def validate_language(cls, value: str) -> str:
+        return _normalize_language(value)
+
+    @model_validator(mode="after")
+    def validate_framework_for_language(self) -> "TestGeneration":
+        allowed = SUPPORTED_TEST_FRAMEWORKS[self.language]
+        if self.framework is None or not self.framework.strip():
+            self.framework = allowed[0]
+            return self
+
+        normalized = self.framework.strip().lower()
+        if normalized not in allowed:
+            supported = ", ".join(allowed)
+            raise ValueError(
+                f"Unsupported test framework '{self.framework}' for {self.language}. "
+                f"Supported frameworks: {supported}."
+            )
+        self.framework = normalized
+        return self
 
 
 class TestGenerationResponse(BaseModel):
@@ -112,6 +181,24 @@ class DebugResponse(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict, description="Response metadata")
 
 
+class OperationCapability(BaseModel):
+    """Metadata describing a supported analyzer operation."""
+
+    id: str = Field(..., description="Operation identifier")
+    method: str = Field(..., description="HTTP method")
+    endpoint: str = Field(..., description="Relative API endpoint path")
+    description: str = Field(..., description="Summary of what the operation does")
+
+
+class CapabilitiesResponse(BaseModel):
+    """Supported analyzer languages, operations, and test frameworks."""
+
+    languages: list[str] = Field(..., description="Supported source languages")
+    operations: list[OperationCapability] = Field(..., description="Available analyzer operations")
+    test_frameworks: dict[str, list[str]] = Field(..., description="Recognized test frameworks per language")
+    max_code_length: int = Field(..., description="Maximum accepted source code length in characters")
+
+
 # --- FastAPI App ---
 app = FastAPI(
     title="DevFabric AI Platform",
@@ -137,18 +224,18 @@ app.add_middleware(
 @app.get("/")
 async def root():
     """Service overview endpoint."""
+    endpoints = {
+        "health": "/api/health",
+        "capabilities": "/api/ai/capabilities",
+        **{op["key"]: op["endpoint"] for op in ANALYZER_OPERATIONS},
+    }
     return {
         "name": "DevFabric AI Platform",
         "version": APP_VERSION,
         "status": "running",
         "llm_configured": bool(OPENAI_API_KEY),
         "docs": "/docs",
-        "endpoints": {
-            "health": "/api/health",
-            "explain": "/api/ai/explain",
-            "generate_tests": "/api/ai/generate-tests",
-            "debug": "/api/ai/debug",
-        },
+        "endpoints": endpoints,
     }
 
 
@@ -161,6 +248,25 @@ async def health():
         "llm_configured": bool(OPENAI_API_KEY),
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
+
+
+@app.get("/api/ai/capabilities", response_model=CapabilitiesResponse)
+async def get_capabilities():
+    """Return supported languages, operations, and test frameworks."""
+    return CapabilitiesResponse(
+        languages=list(SUPPORTED_LANGUAGES),
+        operations=[
+            OperationCapability(
+                id=op["id"],
+                method=op["method"],
+                endpoint=op["endpoint"],
+                description=op["description"],
+            )
+            for op in ANALYZER_OPERATIONS
+        ],
+        test_frameworks={lang: list(frameworks) for lang, frameworks in SUPPORTED_TEST_FRAMEWORKS.items()},
+        max_code_length=MAX_CODE_LENGTH,
+    )
 
 
 @app.post("/api/ai/explain", response_model=AIResponse)

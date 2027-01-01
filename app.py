@@ -36,7 +36,19 @@ OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip()
 _raw_cors = os.getenv("CORS_ORIGINS", "*").strip()
 CORS_ORIGINS = ["*"] if _raw_cors == "*" else [o.strip() for o in _raw_cors.split(",") if o.strip()]
 
-MAX_CODE_LENGTH = 50_000
+
+def _max_code_length() -> int:
+    raw = os.getenv("DEVFABRIC_MAX_CODE_LENGTH", "50000").strip()
+    try:
+        limit = int(raw) if raw.isascii() and raw.isdecimal() else 0
+    except ValueError:
+        limit = 0
+    if limit < 1:
+        raise ValueError("DEVFABRIC_MAX_CODE_LENGTH must be a positive integer.")
+    return limit
+
+
+MAX_CODE_LENGTH = _max_code_length()
 
 
 # --- Pydantic Models ---

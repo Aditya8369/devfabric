@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import './App.css';
+import HeroBackdrop from './HeroBackdrop';
 import './interactions.css';
 import './scrollbars.css';
 import FeaturesSection from './FeaturesSection';
@@ -458,6 +459,14 @@ function App() {
   return (
     <div className="app">
       <header className="hero" id="top">
+        <HeroBackdrop />
+        <div className="hero-content">
+          <h1>DevFabric</h1>
+          <p className="subtitle">
+            Open-source AI-powered Developer Experience Platform for code understanding,
+            debugging, automated test generation, and code quality checks.
+          </p>
+        </div>
         <picture className="hero-mark">
           <source
             type="image/webp"

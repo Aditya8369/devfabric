@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import React, { useEffect, useState } from 'react';
 import React, { useEffect, useRef, useState } from 'react';
 import './App.css';
+import './SkipLink.css';
 import { createResponseCache, responseCacheKey } from './responseCache';
 import {
   createResultSnapshot,
@@ -746,6 +747,13 @@ function App() {
 
   return (
     <div className="app">
+      <a
+        className="skip-link"
+        href="#main-content"
+        onClick={() => document.getElementById('main-content')?.focus()}
+      >
+        Skip to main content
+      </a>
       <header className="hero" id="top">
         <h1 className="brand-lockup"><BrandMark /> <span>DevFabric</span></h1>
         <HeroBackdrop />
@@ -781,6 +789,7 @@ function App() {
         <KeyboardShortcuts />
       </header>
 
+      <main className="container" id="main-content" tabIndex={-1}>
       <div className="workspace-layout">
       <AnalysisHistory
         entries={history}

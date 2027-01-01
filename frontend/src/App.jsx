@@ -1,3 +1,6 @@
+import React, { useEffect, useState } from 'react';
+import './App.css';
+import AnalysisHistory, { HISTORY_KEY, HISTORY_LIMIT, readHistory } from './AnalysisHistory';
 import React, { lazy, Suspense, useState } from 'react';
 import './App.css';
 import './ResultsPanel.css';
@@ -133,6 +136,28 @@ function App() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [history, setHistory] = useState(readHistory);
+  const [storageWarning, setStorageWarning] = useState('');
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(HISTORY_KEY, JSON.stringify(history));
+      setStorageWarning('');
+    } catch {
+      setStorageWarning('Browser storage is unavailable or full. History may not persist.');
+    }
+  }, [history]);
+
+  const openHistory = (entry) => {
+    setCode(entry.code);
+    setLanguage(entry.language);
+    setOperation(entry.operation);
+    setContext(entry.context);
+    setResultType(entry.operation);
+    setResponse(entry.response);
+    setError('');
+    setCopied(false);
+  };
   const [downloaded, setDownloaded] = useState(false);
   const [liveAnalysis, setLiveAnalysis] = useState(false);
   const [streaming, setStreaming] = useState(false);
@@ -303,6 +328,14 @@ function App() {
         throw new Error(detail);
       }
 
+      setResultType(operation);
+      setResponse(data);
+      const timestamp = new Date().toISOString();
+      const entry = {
+        id: `${timestamp}-${Math.random().toString(36).slice(2)}`,
+        timestamp, operation, language, context, code, response: data,
+      };
+      setHistory(previous => [entry, ...previous].slice(0, HISTORY_LIMIT));
       if (!controller.signal.aborted && activeRequest.current === controller) {
         setSubmittedCode(code);
         setResultType(operation);
@@ -484,6 +517,14 @@ function App() {
         </p>
       </header>
 
+      <div className="workspace-layout">
+      <AnalysisHistory
+        entries={history}
+        onOpen={openHistory}
+        onClear={() => setHistory([])}
+        loading={loading}
+        storageWarning={storageWarning}
+      />
       <main className="container">
         <section className="card shadow-md" id="operations">
           <div className="card-header">
@@ -840,6 +881,7 @@ function App() {
           </section>
         )}
       </main>
+      </div>
 
       <footer className="footer">
         <div className="footer-inner">

@@ -3,38 +3,7 @@ import './App.css';
 import ResultsComparison from './ResultsComparison';
 import KeyboardShortcuts, { ANALYZE_SHORTCUT, ShortcutBadge, ShortcutTooltip } from './KeyboardShortcuts';
 
-const SAMPLE_SNIPPETS = {
-  python: `def fetch_user_scores(users=[]):
-    """Calculate average score for each user."""
-    results = {}
-    for user in users:
-        try:
-            score = eval(user["score_expr"])
-            if score == None:
-                continue
-            print("Processing", user["name"])
-            results[user["name"]] = score
-        except:
-            pass
-    return results`,
-  javascript: `function filterActiveUsers(users) {
-  if (users == null) {
-    console.log("No users provided");
-    return [];
-  }
-  return users.filter((u) => u.active == true);
-}`,
-  typescript: `interface Task {
-  id: number;
-  title: string;
-  done: boolean;
-}
-
-export function getPendingTasks(tasks: Task[]): Task[] {
-  console.log("Filtering pending tasks:", tasks.length);
-  return tasks.filter((task) => !task.done);
-}`,
-};
+import { CODE_EXAMPLES, EXAMPLE_CATEGORIES } from './codeExamples';
 
 const OPERATIONS = [
   {
@@ -86,6 +55,9 @@ function formatFallbackDetail(detail) {
 }
 
 function App() {
+  const [code, setCode] = useState(CODE_EXAMPLES[0].code);
+  const [language, setLanguage] = useState('python');
+  const [exampleId, setExampleId] = useState('');
   const [code, setCode] = useState(SAMPLE_SNIPPETS.python);
   const [submittedCode, setSubmittedCode] = useState('');
   const [language, setLanguage] = useState('python');
@@ -192,6 +164,7 @@ function App() {
     const nextLang = e.target.value;
     cancelInFlightRequest();
     setLanguage(nextLang);
+    setExampleId('');
     const availableFrameworks = TEST_FRAMEWORKS[nextLang] || TEST_FRAMEWORKS.python;
     if (!availableFrameworks.some((fw) => fw.value === framework)) {
       setFramework(availableFrameworks[0].value);
@@ -203,8 +176,14 @@ function App() {
     setError('');
   };
 
-  const handleLoadSample = () => {
-    setCode(SAMPLE_SNIPPETS[language] || SAMPLE_SNIPPETS.python);
+  const handleExampleChange = (event) => {
+    const example = CODE_EXAMPLES.find((item) => item.id === event.target.value);
+    if (!example) return;
+    if (code.trim() && !CODE_EXAMPLES.some((item) => item.code === code) &&
+      !window.confirm('Replace your edited code with this example?')) return;
+    setCode(example.code);
+    setExampleId(example.id);
+    setResponse(null);
     setError('');
   };
 
@@ -539,6 +518,22 @@ function App() {
                 <option value="javascript">JavaScript</option>
                 <option value="typescript">TypeScript</option>
               </select>
+              <select
+                aria-label="Code examples"
+                value={exampleId}
+                onChange={handleExampleChange}
+              >
+                <option value="" disabled>Code Examples</option>
+                {EXAMPLE_CATEGORIES.map((category) => (
+                  <optgroup key={category} label={category}>
+                    {CODE_EXAMPLES.filter((item) =>
+                      item.language === language && item.category === category
+                    ).map((item) => (
+                      <option key={item.id} value={item.id}>{item.name}</option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
               {operation === 'generate-tests' && (
                 <select
                   aria-label="Test framework"
@@ -561,7 +556,7 @@ function App() {
           <textarea
             aria-label="Code to analyze"
             value={code}
-            onChange={(e) => setCode(e.target.value)}
+            onChange={(e) => { setCode(e.target.value); setExampleId(''); }}
             placeholder="Paste your source code here..."
             rows={12}
             spellCheck={false}

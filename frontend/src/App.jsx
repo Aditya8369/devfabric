@@ -1,7 +1,12 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import './App.css';
 import { debounce } from './debounce';
 import { readEventStream } from './readEventStream';
+import {
+  hasReportedLine,
+  resolveValidLineNumber,
+  splitSourceLines,
+} from './debugLines';
 
 const SAMPLE_SNIPPETS = {
   python: `def fetch_user_scores(users=[]):
@@ -76,12 +81,14 @@ const TEST_FRAMEWORKS = {
 
 function App() {
   const [code, setCode] = useState(SAMPLE_SNIPPETS.python);
+  const [submittedCode, setSubmittedCode] = useState('');
   const [language, setLanguage] = useState('python');
   const [framework, setFramework] = useState('pytest');
   const [operation, setOperation] = useState('explain');
   const [context, setContext] = useState('');
   const [response, setResponse] = useState(null);
   const [resultType, setResultType] = useState(null);
+  const [selectedFindingIndex, setSelectedFindingIndex] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -91,8 +98,53 @@ function App() {
   const activeRequest = useRef(null);
   const pendingLive = useRef(null);
 
+  const sourceLineRefs = useRef({});
+  const findingButtonRefs = useRef([]);
+
   const selectedOp = OPERATIONS.find((op) => op.id === operation) || OPERATIONS[0];
 
+  const submittedLines = useMemo(
+    () => splitSourceLines(submittedCode),
+    [submittedCode]
+  );
+
+  const debugDetails = useMemo(
+    () =>
+      resultType === 'debug' && Array.isArray(response?.details)
+        ? response.details
+        : [],
+    [resultType, response]
+  );
+
+  const reportedLineSet = useMemo(() => {
+    const lines = new Set();
+    for (const item of debugDetails) {
+      const validLine = resolveValidLineNumber(item?.line, submittedLines.length);
+      if (validLine !== null) {
+        lines.add(validLine);
+      }
+    }
+    return lines;
+  }, [debugDetails, submittedLines.length]);
+
+  const selectedFinding =
+    selectedFindingIndex !== null && debugDetails[selectedFindingIndex]
+      ? debugDetails[selectedFindingIndex]
+      : null;
+
+  const highlightedLine = selectedFinding
+    ? resolveValidLineNumber(selectedFinding.line, submittedLines.length)
+    : null;
+
+  useEffect(() => {
+    if (highlightedLine === null) {
+      return;
+    }
+    const lineElement = sourceLineRefs.current[highlightedLine];
+    if (lineElement && typeof lineElement.scrollIntoView === 'function') {
+      lineElement.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+  }, [highlightedLine, selectedFindingIndex]);
   const cancelInFlightRequest = useCallback(() => {
     pendingLive.current?.cancel();
     if (activeRequest.current) {
@@ -113,6 +165,9 @@ function App() {
       setFramework(availableFrameworks[0].value);
     }
     setResponse(null);
+    setSubmittedCode('');
+    setSelectedFindingIndex(null);
+    setError('');
   };
 
   const handleLoadSample = () => {
@@ -133,6 +188,9 @@ function App() {
     setLoading(true);
     setError('');
     setResponse(null);
+    setSelectedFindingIndex(null);
+    sourceLineRefs.current = {};
+    findingButtonRefs.current = [];
     setCopied(false);
 
     const payload =
@@ -201,6 +259,7 @@ function App() {
       }
 
       if (!controller.signal.aborted && activeRequest.current === controller) {
+        setSubmittedCode(code);
         setResultType(operation);
         setResponse(data);
       }
@@ -224,6 +283,7 @@ function App() {
         setStreamActive(false);
       }
     }
+  }, [streaming]);
   }, [cancelInFlightRequest, streaming]);
 
   useEffect(() => {
@@ -250,6 +310,23 @@ function App() {
   const handleAnalyze = () => {
     pendingLive.current?.cancel();
     runAnalysis({ code, language, operation, context, framework });
+  };
+
+  const handleSelectFinding = (index) => {
+    setSelectedFindingIndex((prev) => (prev === index ? null : index));
+  };
+
+  const handleFindingKeyDown = (e, index) => {
+    if (debugDetails.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      const nextIndex = (index + 1) % debugDetails.length;
+      findingButtonRefs.current[nextIndex]?.focus();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      const prevIndex = (index - 1 + debugDetails.length) % debugDetails.length;
+      findingButtonRefs.current[prevIndex]?.focus();
+    }
   };
 
   const getCopyText = () => {
@@ -538,19 +615,120 @@ function App() {
                     No obvious static bugs or anti-patterns detected.
                   </div>
                 ) : (
-                  <div className="issue-list">
-                    {(response.details || []).map((item, index) => (
-                      <div className={`issue-item shadow-sm severity-${item.severity}`} key={index}>
-                        <div className="issue-meta">
-                          <span className="severity-pill">{item.severity.toUpperCase()}</span>
-                          {item.line && <span className="line-pill">Line {item.line}</span>}
+                  <div className="debug-layout">
+                    <div className="issue-list" role="group" aria-label="Debug findings">
+                      {debugDetails.map((item, index) => {
+                        const isSelected = selectedFindingIndex === index;
+                        const validLine = resolveValidLineNumber(
+                          item?.line,
+                          submittedLines.length
+                        );
+                        const severity = item?.severity || 'info';
+
+                        return (
+                          <button
+                            key={index}
+                            type="button"
+                            ref={(el) => {
+                              findingButtonRefs.current[index] = el;
+                            }}
+                            className={`issue-item shadow-sm severity-${severity}${
+                              isSelected ? ' is-selected' : ''
+                            }`}
+                            onClick={() => handleSelectFinding(index)}
+                            onKeyDown={(e) => handleFindingKeyDown(e, index)}
+                            aria-pressed={isSelected}
+                          >
+                            <div className="issue-meta">
+                              <span className="severity-pill">
+                                {severity.toUpperCase()}
+                              </span>
+                              {hasReportedLine(item?.line) && (
+                                <span className="line-pill">Line {item.line}</span>
+                              )}
+                              {isSelected && validLine === null && (
+                                <span className="line-status-pill">
+                                  Line unavailable in source
+                                </span>
+                              )}
+                            </div>
+                            <p className="issue-message">{item.message}</p>
+                            {item.suggestion && (
+                              <p className="issue-suggestion">
+                                Fix: {item.suggestion}
+                              </p>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {submittedLines.length > 0 && (
+                      <div className="submitted-source-panel">
+                        <div className="submitted-source-header">
+                          <h3>Submitted Source</h3>
+                          {highlightedLine !== null ? (
+                            <span className="source-status-badge active">
+                              Highlighting Line {highlightedLine}
+                            </span>
+                          ) : selectedFinding ? (
+                            <span className="source-status-badge unavailable">
+                              No matching line in submitted source
+                            </span>
+                          ) : (
+                            <span className="source-status-badge">
+                              Select a finding to highlight its line
+                            </span>
+                          )}
                         </div>
-                        <p className="issue-message">{item.message}</p>
-                        {item.suggestion && (
-                          <p className="issue-suggestion">Fix: {item.suggestion}</p>
-                        )}
+                        <div
+                          className="submitted-source-code"
+                          role="region"
+                          aria-label="Submitted source code"
+                        >
+                          {submittedLines.map((lineText, idx) => {
+                            const lineNumber = idx + 1;
+                            const isHighlighted = highlightedLine === lineNumber;
+                            const hasFinding = reportedLineSet.has(lineNumber);
+
+                            return (
+                              <div
+                                key={lineNumber}
+                                ref={(el) => {
+                                  if (el) {
+                                    sourceLineRefs.current[lineNumber] = el;
+                                  } else {
+                                    delete sourceLineRefs.current[lineNumber];
+                                  }
+                                }}
+                                data-line-number={lineNumber}
+                                data-highlighted={isHighlighted ? 'true' : 'false'}
+                                aria-current={isHighlighted ? 'true' : undefined}
+                                className={`source-line${
+                                  hasFinding ? ' has-finding' : ''
+                                }${
+                                  isHighlighted
+                                    ? ` is-highlighted severity-${
+                                        selectedFinding?.severity || 'info'
+                                      }`
+                                    : ''
+                                }`}
+                              >
+                                <span
+                                  className="source-line-number"
+                                  aria-hidden="true"
+                                >
+                                  {lineNumber}
+                                </span>
+                                <code className="source-line-text">
+                                  {lineText.length > 0 ? lineText : ' '}
+                                </code>
+                              </div>
+                            );
+                          })}
+                        </div>
                       </div>
-                    ))}
+                    )}
                   </div>
                 )}
               </>

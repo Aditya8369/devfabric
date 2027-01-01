@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import './App.css';
 
 const SAMPLE_SNIPPETS = {
@@ -65,14 +65,33 @@ function App() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
+  const abortControllerRef = useRef(null);
 
   const selectedOp = OPERATIONS.find((op) => op.id === operation) || OPERATIONS[0];
 
+  const cancelInFlightRequest = () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    setLoading(false);
+    setError('');
+  };
+
+  useEffect(() => {
+    return () => {
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+        abortControllerRef.current = null;
+      }
+    };
+  }, []);
+
   const handleLanguageChange = (e) => {
     const nextLang = e.target.value;
+    cancelInFlightRequest();
     setLanguage(nextLang);
     setResponse(null);
-    setError('');
   };
 
   const handleLoadSample = () => {
@@ -81,10 +100,15 @@ function App() {
   };
 
   const handleAnalyze = async () => {
+    cancelInFlightRequest();
+
     if (!code.trim()) {
       setError('Please paste or load a code snippet before running DevFabric.');
       return;
     }
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
 
     setLoading(true);
     setError('');
@@ -110,9 +134,18 @@ function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
+        signal: controller.signal,
       });
 
+      if (controller.signal.aborted || abortControllerRef.current !== controller) {
+        return;
+      }
+
       const data = await res.json().catch(() => ({}));
+
+      if (controller.signal.aborted || abortControllerRef.current !== controller) {
+        return;
+      }
 
       if (!res.ok) {
         const detail =
@@ -127,12 +160,22 @@ function App() {
       setResultType(operation);
       setResponse(data);
     } catch (err) {
+      if (
+        err?.name === 'AbortError' ||
+        controller.signal.aborted ||
+        abortControllerRef.current !== controller
+      ) {
+        return;
+      }
       setError(
         err.message ||
           'Unable to reach the DevFabric API. Make sure the backend server is running.'
       );
     } finally {
-      setLoading(false);
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+        setLoading(false);
+      }
     }
   };
 
@@ -237,13 +280,26 @@ function App() {
           )}
 
           <div className="action-row">
+            {loading && (
+              <>
+                <span className="loading-status" role="status">
+                  Analyzing...
+                </span>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={cancelInFlightRequest}
+                >
+                  Cancel
+                </button>
+              </>
+            )}
             <button
               type="button"
               className="btn-primary"
               onClick={handleAnalyze}
-              disabled={loading}
             >
-              {loading ? 'Analyzing...' : `Run ${selectedOp.label}`}
+              {`Run ${selectedOp.label}`}
             </button>
           </div>
         </section>

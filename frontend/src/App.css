@@ -178,6 +178,25 @@ input:focus {
   gap: 6px;
 }
 
+.live-analysis-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  cursor: pointer;
+}
+
+.live-analysis-option input {
+  width: auto;
+  padding: 0;
+  accent-color: var(--accent);
+}
+
+.live-analysis-note {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
 .context-row label {
   font-size: 0.85rem;
   color: var(--muted);

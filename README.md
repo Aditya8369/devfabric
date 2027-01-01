@@ -144,6 +144,68 @@ python dev.py --run
 
 Open `http://localhost:3000` to use DevFabric. The API runs at `http://127.0.0.1:8000`, and its interactive documentation is at `http://127.0.0.1:8000/docs`. Press **Ctrl+C** in the terminal to stop both services.
 
+### Run the backend and frontend separately
+
+After installing the dependencies described above, you can run each
+service independently for development and debugging.
+
+**Terminal 1 — FastAPI backend**
+
+From the repository root, activate your Python virtual environment
+if you created one, then run:
+
+```bash
+python -m uvicorn app:app --reload --host 127.0.0.1 --port 8000
+```
+
+The API is available at `http://127.0.0.1:8000`.
+Interactive API documentation is available at
+`http://127.0.0.1:8000/docs`.
+
+**Terminal 2 — React frontend**
+
+From the repository root:
+
+```bash
+cd frontend
+npm start
+```
+
+Open `http://localhost:3000` in your browser.
+If port 3000 is occupied, use the alternative port displayed by the frontend terminal, including for the proxy health check.
+
+#### How the frontend connects to the backend
+
+The React application uses relative `/api` request paths.
+The development server forwards these requests to
+`http://127.0.0.1:8000` using the `proxy` setting in
+`frontend/package.json`.
+
+If you change the backend host or port, update the development proxy
+to match and restart the frontend server.
+
+The Uvicorn command above uses explicit host and port arguments.
+The `DEVFABRIC_API_HOST` and `DEVFABRIC_API_PORT` settings apply
+when starting the backend directly with `python app.py`.
+
+Keep optional provider credentials in the backend `.env` file.
+For direct cross-origin browser requests, ensure `CORS_ORIGINS`
+allows the requesting frontend origin.
+
+#### Verify the connection
+
+With both services running, check the API directly and through
+the frontend development proxy:
+
+```bash
+curl -fsS http://127.0.0.1:8000/api/health
+curl -fsS -H 'Accept: application/json' http://localhost:3000/api/health
+```
+
+Both requests should return the backend health response as JSON.
+
+Press **Ctrl+C** in each terminal to stop its service independently.
+
 ## API endpoints
 
 | Method | Endpoint | Purpose |

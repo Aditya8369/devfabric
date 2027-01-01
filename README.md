@@ -220,11 +220,16 @@ Press **Ctrl+C** in each terminal to stop its service independently.
 | `POST` | `/api/ai/explain` | Explain code and return quality suggestions |
 | `POST` | `/api/ai/explain/stream` | Stream explanation text as server-sent events |
 | `POST` | `/api/ai/debug` | Report selected potential issues |
+| `POST` | `/api/ai/refactor` | Suggest refactorings and optionally return rewritten code |
 | `POST` | `/api/ai/generate-tests` | Generate test snippets |
 | `POST` | `/api/ai/docstring` | Generate Python docstrings and JSDoc comments |
 
 The API accepts Python, JavaScript, and TypeScript code. See `/docs` for request and response schemas.
 
+The refactoring endpoint returns local suggestions without an API key.
+When a configured LLM provider returns a valid response, it also includes
+`refactored_code`. Otherwise, this field is `null`. Review generated code
+before applying it.
 ### Generate documentation
 
 Send source code to `POST /api/ai/docstring` with the `code`,

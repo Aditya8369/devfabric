@@ -166,6 +166,57 @@ def test_explain_without_provider_has_no_fallback_metadata(monkeypatch):
     assert "provider_error" not in data["metadata"]
 
 
+def test_explain_provider_empty_content_sets_fallback_metadata(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret-test-key")
+
+    def fake_post(*args, **kwargs):
+        request = httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
+        return httpx.Response(
+            200,
+            request=request,
+            json={"choices": [{"message": {"content": "   "}}]},
+        )
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+
+    response = client.post(
+        "/api/ai/explain",
+        json={"code": "def f():\n    return 1\n", "query": "explain", "language": "python"},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["metadata"]["provider"] == "local-analyzer"
+    assert data["metadata"]["fallback"] is True
+    assert data["metadata"]["provider_error"] == "Provider returned an empty response."
+
+
+def test_explain_provider_http_error_ignores_custom_reason_phrase(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret-test-key")
+
+    def fake_post(*args, **kwargs):
+        request = httpx.Request("POST", "https://private.example.com/v1/chat/completions")
+        response = httpx.Response(
+            502,
+            request=request,
+            extensions={"reason_phrase": b"Leaky upstream detail https://internal.local"},
+        )
+        raise httpx.HTTPStatusError("Server error", request=request, response=response)
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+
+    response = client.post(
+        "/api/ai/explain",
+        json={"code": "def f():\n    return 1\n", "query": "explain", "language": "python"},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["metadata"]["provider"] == "local-analyzer"
+    assert data["metadata"]["fallback"] is True
+    assert data["metadata"]["provider_error"] == "Provider returned HTTP 502 (Bad Gateway)."
+    assert "Leaky" not in data["metadata"]["provider_error"]
+    assert "internal.local" not in data["metadata"]["provider_error"]
+
+
 def test_capabilities_endpoint_matches_validation_and_routes():
     response = client.get("/api/ai/capabilities")
     assert response.status_code == 200

@@ -12,6 +12,7 @@ import ast
 import os
 import re
 from datetime import datetime, timezone
+from http import HTTPStatus
 from typing import Any, Optional
 
 import httpx
@@ -350,7 +351,10 @@ def _format_provider_error(exc: Exception) -> str:
     """Return a concise, non-sensitive summary of a provider failure."""
     if isinstance(exc, httpx.HTTPStatusError):
         status_code = exc.response.status_code
-        reason = exc.response.reason_phrase
+        try:
+            reason = HTTPStatus(status_code).phrase
+        except ValueError:
+            reason = ""
         return (
             f"Provider returned HTTP {status_code} ({reason})."
             if reason
@@ -405,6 +409,8 @@ def _call_llm_provider(prompt: str) -> tuple[Optional[str], Optional[str]]:
         response.raise_for_status()
         payload = response.json()
         content = payload["choices"][0]["message"]["content"].strip()
+        if not content:
+            return None, "Provider returned an empty response."
         return content, None
     except Exception as exc:
         return None, _format_provider_error(exc)

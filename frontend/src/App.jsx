@@ -1,44 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import './App.css';
-import AnalysisHistory, { HISTORY_KEY, HISTORY_LIMIT, readHistory } from './AnalysisHistory';
-import React, { lazy, Suspense, useState } from 'react';
-import './App.css';
-import './ResultsPanel.css';
-
-const ResultsPanel = lazy(() => import('./ResultsPanel'));
-
-class ResultsBoundary extends React.Component {
-  state = { failed: false };
-
-  static getDerivedStateFromError() {
-    return { failed: true };
-  }
-
-  render() {
-    if (this.state.failed) {
-      return (
-        <div className="alert-error" role="alert">
-          Results could not be loaded. <button type="button" className="btn-secondary" onClick={() => window.location.reload()}>Reload page</button>
-        </div>
-      );
-    }
-    return this.props.children;
-  }
-}
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import './App.css';
-import {
-  buildMarkdownReport,
-  buildReportFilename,
-  downloadMarkdownFile,
-} from './reportExport';
-import { debounce } from './debounce';
-import { readEventStream } from './readEventStream';
-import {
-  hasReportedLine,
-  resolveValidLineNumber,
-  splitSourceLines,
-} from './debugLines';
+import KeyboardShortcuts, { ANALYZE_SHORTCUT, ShortcutBadge, ShortcutTooltip } from './KeyboardShortcuts';
 
 const SAMPLE_SNIPPETS = {
   python: `def fetch_user_scores(users=[]):
@@ -244,7 +206,7 @@ function App() {
     setError('');
   };
 
-  const runAnalysis = useCallback(async ({ code, language, operation, context, framework: targetFramework }, controller = new AbortController()) => {
+  const handleAnalyze = useCallback(async () => {
     if (!code.trim()) {
       cancelInFlightRequest();
       setError('Please paste or load a code snippet before running DevFabric.');
@@ -408,7 +370,19 @@ function App() {
       const prevIndex = (index - 1 + debugDetails.length) % debugDetails.length;
       findingButtonRefs.current[prevIndex]?.focus();
     }
-  };
+  }, [code, context, language, operation, selectedOp]);
+
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey) ||
+        event.altKey || event.shiftKey || event.repeat || event.isComposing ||
+        document.querySelector('dialog[open]')) return;
+      event.preventDefault();
+      if (!loading) handleAnalyze();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleAnalyze, loading]);
 
   const getCopyText = () => {
     if (!response) return '';
@@ -517,6 +491,7 @@ function App() {
           Open-source AI-powered Developer Experience Platform for code understanding,
           debugging, automated test generation, and code quality checks.
         </p>
+        <KeyboardShortcuts />
       </header>
 
       <div className="workspace-layout">
@@ -615,37 +590,19 @@ function App() {
           )}
 
           <div className="action-row">
-            <label className="local-only-toggle">
-              <input
-                type="checkbox"
-                checked={localOnly}
-                onChange={(e) => setLocalOnly(e.target.checked)}
-              />
-              <span>Local analyzer only (keep code off remote LLM)</span>
-            </label>
-            {loading && (
-              <>
-                <span className="loading-status btn-loading" role="status">
-                  <span className="spinner" aria-hidden="true" />
-                  <span>Analyzing...</span>
-                </span>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  onClick={cancelInFlightRequest}
-                >
-                  Cancel
-                </button>
-              </>
-            )}
-            <button
-              type="button"
-              className="btn-primary"
-              onClick={handleAnalyze}
-              aria-busy={loading}
-            >
-              {`Run ${selectedOp.label}`}
-            </button>
+            <ShortcutTooltip id="analyze-shortcut-tip" text={`Run with ${ANALYZE_SHORTCUT}`}>
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={handleAnalyze}
+                disabled={loading}
+                aria-describedby="analyze-shortcut-tip"
+                aria-keyshortcuts="Control+Enter Meta+Enter"
+              >
+                {loading ? 'Analyzing...' : `Run ${selectedOp.label}`}
+                {!loading && <ShortcutBadge>{ANALYZE_SHORTCUT}</ShortcutBadge>}
+              </button>
+            </ShortcutTooltip>
           </div>
         </section>
 

@@ -7,8 +7,25 @@ import httpx
 from fastapi.testclient import TestClient
 
 from app import app
+from unittest.mock import patch
 
 client = TestClient(app)
+
+
+def test_explain_returns_complete_provider_revision():
+    report = "Summary of the change.\n\n```python\ndef f():\n    return 2\n```"
+    with patch("app._call_llm_provider", return_value=(report, None)):
+        response = client.post("/api/ai/explain", json={"code": "def f():\n    return 1"})
+    assert response.status_code == 200
+    assert response.json()["revised_code"] == "def f():\n    return 2"
+    assert "```" not in response.json()["analysis"]
+
+
+def test_local_explanation_has_no_invented_revision():
+    with patch("app._call_llm_provider", return_value=(None, None)):
+        response = client.post("/api/ai/explain", json={"code": "x = 1"})
+    assert response.status_code == 200
+    assert response.json()["revised_code"] is None
 
 
 def test_root_endpoint():
@@ -250,7 +267,7 @@ def test_explain_provider_http_error_fallback_omits_sensitive_url(monkeypatch):
     data = response.json()
     assert data["metadata"]["provider"] == "local-analyzer"
     assert data["metadata"]["fallback"] is True
-    assert data["metadata"]["provider_error"] == "Provider returned HTTP 401 (Unauthorized)."
+    assert data["metadata"]["provider_error"] == "Provider rejected the credentials. (HTTP 401)"
     assert "private.example.com" not in data["metadata"]["provider_error"]
     assert "leak" not in data["metadata"]["provider_error"]
 
@@ -308,7 +325,7 @@ def test_explain_provider_empty_content_sets_fallback_metadata(monkeypatch):
     data = response.json()
     assert data["metadata"]["provider"] == "local-analyzer"
     assert data["metadata"]["fallback"] is True
-    assert data["metadata"]["provider_error"] == "Provider returned an empty response."
+    assert data["metadata"]["provider_error"] == "Provider returned an invalid response."
 
 
 def test_explain_provider_http_error_ignores_custom_reason_phrase(monkeypatch):
@@ -333,7 +350,7 @@ def test_explain_provider_http_error_ignores_custom_reason_phrase(monkeypatch):
     data = response.json()
     assert data["metadata"]["provider"] == "local-analyzer"
     assert data["metadata"]["fallback"] is True
-    assert data["metadata"]["provider_error"] == "Provider returned HTTP 502 (Bad Gateway)."
+    assert data["metadata"]["provider_error"] == "Provider returned an unsuccessful response. (HTTP 502)"
     assert "Leaky" not in data["metadata"]["provider_error"]
     assert "internal.local" not in data["metadata"]["provider_error"]
 def test_debug_can_disable_selected_python_rules():

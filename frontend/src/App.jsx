@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import './App.css';
+import AnalysisHistory, { HISTORY_KEY, HISTORY_LIMIT, readHistory } from './AnalysisHistory';
 import { debounce } from './debounce';
 import { readEventStream } from './readEventStream';
 import {
@@ -7,83 +8,39 @@ import {
   resolveValidLineNumber,
   splitSourceLines,
 } from './debugLines';
+import {
+  buildMarkdownReport,
+  buildReportFilename,
+  downloadMarkdownFile,
+} from './reportExport';
+import FeaturesSection from './FeaturesSection';
+import HowItWorks from './HowItWorks';
+import TryItNow from './TryItNow';
+import QuickStart from './QuickStart';
+import ResultsComparison from './ResultsComparison';
+import KeyboardShortcuts, { ANALYZE_SHORTCUT, ShortcutBadge, ShortcutTooltip } from './KeyboardShortcuts';
 
-const SAMPLE_SNIPPETS = {
-  python: `def fetch_user_scores(users=[]):
-    """Calculate average score for each user."""
-    results = {}
-    for user in users:
-        try:
-            score = eval(user["score_expr"])
-            if score == None:
-                continue
-            print("Processing", user["name"])
-            results[user["name"]] = score
-        except:
-            pass
-    return results`,
-  javascript: `function filterActiveUsers(users) {
-  if (users == null) {
-    console.log("No users provided");
-    return [];
+import { CODE_EXAMPLES, EXAMPLE_CATEGORIES } from './codeExamples';
+
+const ResultsPanel = lazy(() => import('./ResultsPanel'));
+
+class ResultsBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false };
   }
-  return users.filter((u) => u.active == true);
-}`,
-  typescript: `interface Task {
-  id: number;
-  title: string;
-  done: boolean;
-}
 
-export function getPendingTasks(tasks: Task[]): Task[] {
-  console.log("Filtering pending tasks:", tasks.length);
-  return tasks.filter((task) => !task.done);
-}`,
-  java: `import java.util.List;
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
 
-public class UserGreeting {
-    public static String greetUser(String name) {
-        if (name == "admin") {
-            System.out.println("Admin login detected");
-        }
-        try {
-            return "Hello, " + name.trim();
-        } catch (Exception e) {
-            return "Hello, Guest";
-        }
+  render() {
+    if (this.state.hasError) {
+      return <p className="card" role="alert">Unable to render results panel.</p>;
     }
-}`,
-  cpp: `#include <iostream>
-#include <cstring>
-
-using namespace std;
-
-int* createScoreBuffer(const char* label) {
-    char buf[16];
-    strcpy(buf, label);
-    cout << "Buffer: " << buf << endl;
-    return new int[4];
-}`,
-  go: `package main
-
-import (
-\t"fmt"
-\t"strconv"
-)
-
-type User struct {
-\tName string
+    return this.props.children;
+  }
 }
-
-func parsePort(raw string) int {
-\tport, _ := strconv.Atoi(raw)
-\tif port <= 0 {
-\t\tpanic("invalid port")
-\t}
-\tfmt.Println("Using port:", port)
-\treturn port
-}`,
-};
 
 const OPERATIONS = [
   {
@@ -144,18 +101,45 @@ function formatFallbackDetail(detail) {
 }
 
 function App() {
-  const [code, setCode] = useState(SAMPLE_SNIPPETS.python);
-  const [submittedCode, setSubmittedCode] = useState('');
+  const [code, setCode] = useState(CODE_EXAMPLES[0].code);
   const [language, setLanguage] = useState('python');
+  const [exampleId, setExampleId] = useState('');
+  const [submittedCode, setSubmittedCode] = useState('');
   const [framework, setFramework] = useState('pytest');
   const [operation, setOperation] = useState('explain');
   const [context, setContext] = useState('');
+  const [localOnly, setLocalOnly] = useState(false);
   const [response, setResponse] = useState(null);
+  const [analyzedCode, setAnalyzedCode] = useState('');
   const [resultType, setResultType] = useState(null);
+  const [resultSnapshot, setResultSnapshot] = useState(null);
   const [selectedFindingIndex, setSelectedFindingIndex] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [history, setHistory] = useState(readHistory);
+  const [storageWarning, setStorageWarning] = useState('');
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(HISTORY_KEY, JSON.stringify(history));
+      setStorageWarning('');
+    } catch {
+      setStorageWarning('Browser storage is unavailable or full. History may not persist.');
+    }
+  }, [history]);
+
+  const openHistory = (entry) => {
+    setCode(entry.code);
+    setLanguage(entry.language);
+    setOperation(entry.operation);
+    setContext(entry.context);
+    setResultType(entry.operation);
+    setResponse(entry.response);
+    setError('');
+    setCopied(false);
+  };
+  const [downloaded, setDownloaded] = useState(false);
   const [liveAnalysis, setLiveAnalysis] = useState(false);
   const [streaming, setStreaming] = useState(false);
   const [streamActive, setStreamActive] = useState(false);
@@ -224,19 +208,36 @@ function App() {
     const nextLang = e.target.value;
     cancelInFlightRequest();
     setLanguage(nextLang);
+    setExampleId('');
     const availableFrameworks = TEST_FRAMEWORKS[nextLang] || TEST_FRAMEWORKS.python;
     if (!availableFrameworks.some((fw) => fw.value === framework)) {
       setFramework(availableFrameworks[0].value);
     }
     setResponse(null);
+    setResultSnapshot(null);
     setSubmittedCode('');
     setSelectedFindingIndex(null);
     setError('');
   };
 
-  const handleLoadSample = () => {
-    setCode(SAMPLE_SNIPPETS[language] || SAMPLE_SNIPPETS.python);
+  const handleExampleChange = (event) => {
+    const example = CODE_EXAMPLES.find((item) => item.id === event.target.value);
+    if (!example) return;
+    if (code.trim() && !CODE_EXAMPLES.some((item) => item.code === code) &&
+      !window.confirm('Replace your edited code with this example?')) return;
+    setCode(example.code);
+    setExampleId(example.id);
+    setResponse(null);
     setError('');
+  };
+
+  const handleLoadSample = () => {
+    const sample = CODE_EXAMPLES.find((item) => item.language === language) || CODE_EXAMPLES[0];
+    if (sample) {
+      setCode(sample.code);
+      setExampleId(sample.id);
+      setError('');
+    }
   };
 
   const runAnalysis = useCallback(async ({ code, language, operation, context, framework }, controller = new AbortController()) => {
@@ -252,10 +253,12 @@ function App() {
     setLoading(true);
     setError('');
     setResponse(null);
+    setResultSnapshot(null);
     setSelectedFindingIndex(null);
     sourceLineRefs.current = {};
     findingButtonRefs.current = [];
     setCopied(false);
+    setDownloaded(false);
 
     const payload =
       operation === 'generate-tests'
@@ -269,6 +272,7 @@ function App() {
             query: operation,
             context,
             language,
+            local_only: localOnly,
           };
 
     try {
@@ -322,9 +326,19 @@ function App() {
         throw new Error(detail);
       }
 
+      setResultType(operation);
+      setAnalyzedCode(code);
+      setResponse(data);
+      const timestamp = new Date().toISOString();
+      const entry = {
+        id: `${timestamp}-${Math.random().toString(36).slice(2)}`,
+        timestamp, operation, language, context, code, response: data,
+      };
+      setHistory(previous => [entry, ...previous].slice(0, HISTORY_LIMIT));
       if (!controller.signal.aborted && activeRequest.current === controller) {
         setSubmittedCode(code);
         setResultType(operation);
+        setResultSnapshot({ code, context, language });
         setResponse(data);
       }
     } catch (err) {
@@ -392,6 +406,18 @@ function App() {
     }
   };
 
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey) ||
+        event.altKey || event.shiftKey || event.repeat || event.isComposing ||
+        document.querySelector('dialog[open]')) return;
+      event.preventDefault();
+      if (!loading) handleAnalyze();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleAnalyze, loading]);
+
   const getCopyText = () => {
     if (!response) return '';
     if (resultType === 'explain') {
@@ -436,6 +462,29 @@ function App() {
     }
   };
 
+  const handleDownloadMarkdown = () => {
+    if (!response) return;
+    const activeOpId = resultType || operation;
+    const activeOp = OPERATIONS.find((op) => op.id === activeOpId) || selectedOp;
+    const activeLang = response.language || resultSnapshot?.language || language;
+    const markdown = buildMarkdownReport({
+      operation: activeOpId,
+      operationLabel: activeOp.label,
+      language: activeLang,
+      providerLabel,
+      context: resultSnapshot?.context ?? context,
+      code: resultSnapshot?.code ?? code,
+      response,
+    });
+    const filename = buildReportFilename({
+      operation: activeOpId,
+      language: activeLang,
+    });
+    downloadMarkdownFile(filename, markdown);
+    setDownloaded(true);
+    setTimeout(() => setDownloaded(false), 2000);
+  };
+
   const isOpenAIProvider = response?.metadata?.provider === 'openai-compatible';
   const fallbackDetail = !isOpenAIProvider
     ? formatFallbackDetail(response?.metadata?.provider_error)
@@ -473,10 +522,30 @@ function App() {
           Open-source AI-powered Developer Experience Platform for code understanding,
           debugging, automated test generation, and code quality checks.
         </p>
+        <QuickStart />
+        <KeyboardShortcuts />
       </header>
 
+      <div className="workspace-layout">
+      <AnalysisHistory
+        entries={history}
+        onOpen={openHistory}
+        onClear={() => setHistory([])}
+        loading={loading}
+        storageWarning={storageWarning}
+      />
       <main className="container">
-        <section className="card shadow-md" id="operations">
+        <FeaturesSection
+          onSelect={(id) => {
+            setOperation(id);
+            const button = document.getElementById(`operation-${id}`);
+            button?.focus({ preventScroll: true });
+            const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+            button?.scrollIntoView?.({ behavior: reduced ? 'auto' : 'smooth', block: 'center' });
+          }}
+        />
+        <HowItWorks />
+        <section className="card shadow-md" id="operations" tabIndex={-1} aria-label="Choose operation">
           <div className="card-header">
             <h2>1. Choose Operation</h2>
           </div>
@@ -484,6 +553,7 @@ function App() {
             {OPERATIONS.map((op) => (
               <button
                 key={op.id}
+                id={`operation-${op.id}`}
                 type="button"
                 className={`op-card shadow-sm shadow-interactive ${operation === op.id ? 'active' : ''}`}
                 onClick={() => setOperation(op.id)}
@@ -512,6 +582,22 @@ function App() {
                 <option value="cpp">C++</option>
                 <option value="go">Go</option>
               </select>
+              <select
+                aria-label="Code examples"
+                value={exampleId}
+                onChange={handleExampleChange}
+              >
+                <option value="" disabled>Code Examples</option>
+                {EXAMPLE_CATEGORIES.map((category) => (
+                  <optgroup key={category} label={category}>
+                    {CODE_EXAMPLES.filter((item) =>
+                      item.language === language && item.category === category
+                    ).map((item) => (
+                      <option key={item.id} value={item.id}>{item.name}</option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
               {operation === 'generate-tests' && (
                 <select
                   aria-label="Test framework"
@@ -534,7 +620,7 @@ function App() {
           <textarea
             aria-label="Code to analyze"
             value={code}
-            onChange={(e) => setCode(e.target.value)}
+            onChange={(e) => { setCode(e.target.value); setExampleId(''); }}
             placeholder="Paste your source code here..."
             rows={12}
             spellCheck={false}
@@ -566,29 +652,19 @@ function App() {
           )}
 
           <div className="action-row">
-            {loading && (
-              <>
-                <span className="loading-status btn-loading" role="status">
-                  <span className="spinner" aria-hidden="true" />
-                  <span>Analyzing...</span>
-                </span>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  onClick={cancelInFlightRequest}
-                >
-                  Cancel
-                </button>
-              </>
-            )}
-            <button
-              type="button"
-              className="btn-primary"
-              onClick={handleAnalyze}
-              aria-busy={loading}
-            >
-              {`Run ${selectedOp.label}`}
-            </button>
+            <ShortcutTooltip id="analyze-shortcut-tip" text={`Run with ${ANALYZE_SHORTCUT}`}>
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={handleAnalyze}
+                disabled={loading}
+                aria-describedby="analyze-shortcut-tip"
+                aria-keyshortcuts="Control+Enter Meta+Enter"
+              >
+                {loading ? 'Analyzing...' : `Run ${selectedOp.label}`}
+                {!loading && <ShortcutBadge>{ANALYZE_SHORTCUT}</ShortcutBadge>}
+              </button>
+            </ShortcutTooltip>
           </div>
         </section>
 
@@ -630,6 +706,12 @@ function App() {
         )}
 
         {response && (
+          <>
+            <ResultsBoundary>
+            <Suspense fallback={<p className="card" role="status">Loading results...</p>}>
+              <ResultsPanel response={response} resultType={resultType} onError={setError} />
+            </Suspense>
+          </ResultsBoundary>
           <section className="card response shadow-md" aria-live="polite">
             <div className="card-header">
               <div className="response-title">
@@ -653,6 +735,13 @@ function App() {
                 <button type="button" className="btn-secondary" onClick={handleCopy}>
                   {copied ? 'Copied!' : 'Copy Output'}
                 </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={handleDownloadMarkdown}
+                >
+                  {downloaded ? 'Downloaded!' : 'Download Markdown'}
+                </button>
               </div>
             </div>
 
@@ -667,6 +756,7 @@ function App() {
             {resultType === 'explain' && (
               <>
                 <pre className="output-block">{response.analysis}</pre>
+                <ResultsComparison before={analyzedCode} after={response.revised_code} />
                 {Array.isArray(response.suggestions) && response.suggestions.length > 0 && (
                   <div className="suggestions">
                     <h3>Code Quality Suggestions</h3>
@@ -820,8 +910,11 @@ function App() {
               </>
             )}
           </section>
+          </>
         )}
+        <TryItNow />
       </main>
+      </div>
 
       <footer className="footer">
         <div className="footer-inner">

@@ -203,6 +203,10 @@ class CodeQuery(BaseModel):
         "python",
         description="Programming language (python, javascript, typescript, java, cpp, go)",
     )
+    local_only: bool = Field(
+        False,
+        description="When true, skip any configured remote LLM provider and use only the local analyzer",
+    )
     disabled_rules: list[str] = Field(
         default_factory=list,
         description="Optional list of local analysis rule identifiers to skip.",
@@ -246,6 +250,7 @@ class AIResponse(BaseModel):
     analysis: str = Field(..., description="Formatted analysis report")
     execution: str = Field("", description="Reserved for optional execution output")
     suggestions: list[str] = Field(default_factory=list, description="Actionable improvement suggestions")
+    revised_code: Optional[str] = Field(None, description="Optional complete suggested revision")
     metadata: dict[str, Any] = Field(default_factory=dict, description="Response metadata")
 
 
@@ -257,6 +262,10 @@ class TestGeneration(BaseModel):
     framework: Optional[str] = Field(
         None,
         description="Testing framework (e.g. pytest, jest, junit, googletest, testing)",
+    )
+    local_only: bool = Field(
+        False,
+        description="When true, skip any configured remote LLM provider and use only the local analyzer",
     )
 
     @field_validator("code")
@@ -498,18 +507,29 @@ async def explain_code(query: CodeQuery):
             query=query.query,
             context=query.context,
             language=query.language.lower(),
+            local_only=query.local_only,
             disabled_rules=query.disabled_rules,
         )
         metadata["query_type"] = query.query
         metadata["language"] = query.language.lower()
         metadata["code_length"] = len(query.code)
         metadata["line_count"] = len(query.code.splitlines())
+        metadata["local_only"] = query.local_only
         if query.disabled_rules:
             metadata["disabled_rules"] = query.disabled_rules
+
+        revised_code = None
+        if metadata.get("provider") == "openai-compatible" and len(query.code) <= 6000:
+            blocks = list(re.finditer(r"^```[^\n`]*\n(.*?)^\s*```[ \t]*$", analysis, re.MULTILINE | re.DOTALL))
+            if len(blocks) == 1 and blocks[0].group(1).strip():
+                block = blocks[0]
+                revised_code = block.group(1).rstrip("\n")
+                analysis = (analysis[:block.start()] + analysis[block.end():]).strip()
 
         return AIResponse(
             analysis=analysis,
             suggestions=suggestions,
+            revised_code=revised_code,
             metadata=metadata,
         )
     except HTTPException:
@@ -524,8 +544,14 @@ async def generate_tests(test_req: TestGeneration):
     try:
         language = test_req.language.lower()
         framework = test_req.framework.lower()
-        tests, metadata = generate_test_cases(test_req.code, language, framework)
+        tests, metadata = generate_test_cases(
+            test_req.code,
+            language,
+            framework,
+            local_only=test_req.local_only,
+        )
         metadata["code_length"] = len(test_req.code)
+        metadata["local_only"] = test_req.local_only
 
         return TestGenerationResponse(
             tests=tests,
@@ -561,6 +587,7 @@ async def debug_code(query: CodeQuery):
         ]
         metadata["language"] = language
         metadata["code_length"] = len(query.code)
+        metadata["local_only"] = query.local_only
         if query.disabled_rules:
             metadata["disabled_rules"] = query.disabled_rules
 
@@ -753,15 +780,19 @@ async def stream_explanation(query: CodeQuery):
                 analysis, suggestions = _explain_python_locally(
                     query.code, query.query, query.context, disabled_rules=disabled
                 )
+            elif query.language == "java":
+                analysis, suggestions = _explain_java_locally(query.code, query.query, query.context)
+            elif query.language == "cpp":
+                analysis, suggestions = _explain_cpp_locally(query.code, query.query, query.context)
+            elif query.language == "go":
+                analysis, suggestions = _explain_go_locally(query.code, query.query, query.context)
             else:
                 analysis, suggestions = _explain_generic_locally(
                     query.code, query.query, query.context, query.language, disabled_rules=disabled
                 )
             metadata = {"provider": "local-analyzer"}
-            if failed:
-                metadata["fallback"] = True
-                metadata["provider_error"] = "Provider stream failed."
             if failure:
+                metadata["fallback"] = True
                 metadata.update(failure.as_metadata())
                 analysis += "\n\n> Note: Provider streaming failed; fell back to the local static analyzer."
         metadata.update(query_type=query.query, language=query.language,
@@ -811,13 +842,6 @@ def _call_llm_provider(prompt: str) -> tuple[Optional[str], Optional[ProviderErr
             timeout=20.0,
         )
         response.raise_for_status()
-        payload = response.json()
-        content = payload["choices"][0]["message"]["content"].strip()
-        if not content:
-            return None, "Provider returned an empty response."
-        return content, None
-    except Exception as exc:
-        return None, _format_provider_error(exc)
     except Exception as exc:
         return None, _classify_request_error(exc)
 
@@ -1452,18 +1476,21 @@ def analyze_snippet(
     query: str,
     context: str,
     language: str = "python",
+    local_only: bool = False,
     disabled_rules: Optional[list[str]] = None,
 ) -> tuple[str, list[str], dict[str, Any]]:
     """Analyze code using configured LLM provider or deterministic local analyzer."""
-    prompt = _explanation_prompt(code, query, context, language)
-
-    ai_result, provider_error = _call_llm_provider(prompt)
-    if ai_result:
-        return (
-            ai_result,
-            ["Review AI suggestions before applying them to production code."],
-            {"provider": "openai-compatible", "model": os.getenv("OPENAI_MODEL", "gpt-4o-mini")},
-        )
+    if not local_only:
+        prompt = _explanation_prompt(code, query, context, language)
+        ai_result, provider_error = _call_llm_provider(prompt)
+        if ai_result:
+            return (
+                ai_result,
+                ["Review AI suggestions before applying them to production code."],
+                {"provider": "openai-compatible", "model": os.getenv("OPENAI_MODEL", "gpt-4o-mini")},
+            )
+    else:
+        provider_error = None
 
     language = _normalize_language(language)
     disabled = set(disabled_rules or ())
@@ -1795,19 +1822,27 @@ def _build_python_test_stub(
     return None
 
 
-def generate_test_cases(code: str, language: str, framework: str) -> tuple[list[str], dict[str, Any]]:
+def generate_test_cases(
+    code: str,
+    language: str,
+    framework: str,
+    local_only: bool = False,
+) -> tuple[list[str], dict[str, Any]]:
     """Generate unit test stubs using AST (Python) or regex patterns (JS/TS)."""
-    prompt = (
-        f"Generate concise, runnable {framework} unit tests (including edge cases) "
-        f"for the following {language} code. Return only clean code blocks.\n\n"
-        f"```{language}\n{code[:6000]}\n```"
-    )
-    ai_result, provider_error = _call_llm_provider(prompt)
-    if ai_result:
-        return [ai_result], {
-            "provider": "openai-compatible",
-            "model": os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
-        }
+    if not local_only:
+        prompt = (
+            f"Generate concise, runnable {framework} unit tests (including edge cases) "
+            f"for the following {language} code. Return only clean code blocks.\n\n"
+            f"```{language}\n{code[:6000]}\n```"
+        )
+        ai_result, provider_error = _call_llm_provider(prompt)
+        if ai_result:
+            return [ai_result], {
+                "provider": "openai-compatible",
+                "model": os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
+            }
+    else:
+        provider_error = None
 
     language = _normalize_language(language)
     tests: list[str] = []

@@ -1464,7 +1464,13 @@ useEffect(() => {
           <>
             <ResultsBoundary>
             <Suspense fallback={<p className="card" role="status">Loading results...</p>}>
-              <ResultsPanel response={response} resultType={resultType} onError={setError} />
+              <ResultsPanel
+                response={response}
+                resultType={resultType}
+                code={submittedCode || code}
+                language={language}
+                onError={setError}
+              />
             </Suspense>
           </ResultsBoundary>
           <section className="card response shadow-md" aria-live="polite">

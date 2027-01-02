@@ -9,6 +9,7 @@ so the API works out-of-the-box without external credentials.
 from __future__ import annotations
 
 import ast
+import asyncio
 import json
 import logging
 import os
@@ -625,6 +626,9 @@ async def root():
     endpoints = {
         "health": "/api/health",
         "capabilities": "/api/ai/capabilities",
+        "explain_stream": "/api/ai/explain/stream",
+        "debug_stream": "/api/ai/debug/stream",
+        "generate_tests_stream": "/api/ai/generate-tests/stream",
         **{op["key"]: op["endpoint"] for op in ANALYZER_OPERATIONS},
     }
     return {
@@ -1236,6 +1240,9 @@ async def stream_explanation(query: CodeQuery):
                 metadata["fallback"] = True
                 metadata.update(failure.as_metadata())
                 analysis += "\n\n> Note: Provider streaming failed; fell back to the local static analyzer."
+            for line in analysis.splitlines(keepends=True):
+                yield _stream_event("delta", {"text": line})
+                await asyncio.sleep(0)
         metadata.update(query_type=query.query, language=query.language,
                         code_length=len(query.code), line_count=len(query.code.splitlines()))
         if query.disabled_rules:
@@ -1243,6 +1250,43 @@ async def stream_explanation(query: CodeQuery):
         yield _stream_event("result", AIResponse(analysis=analysis, suggestions=suggestions, metadata=metadata).model_dump())
 
     return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+
+
+@app.post("/api/ai/debug/stream")
+async def stream_debug(query: CodeQuery):
+    """Stream debugging findings in real time followed by a complete DebugResponse."""
+
+    async def events():
+        result = _build_debug_result(query)
+        for item in result.get("details", []):
+            item_data = item if isinstance(item, dict) else item.model_dump()
+            yield _stream_event("finding", item_data)
+            await asyncio.sleep(0)
+        yield _stream_event("result", DebugResponse(**result).model_dump())
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+@app.post("/api/ai/generate-tests/stream")
+async def stream_generate_tests(test_req: TestGeneration):
+    """Stream generated test blocks in real time followed by a complete TestGenerationResponse."""
+
+    async def events():
+        result = _build_test_generation_result(test_req)
+        for idx, snippet in enumerate(result.get("tests", [])):
+            yield _stream_event("test", {"index": idx, "code": snippet})
+            await asyncio.sleep(0)
+        yield _stream_event("result", TestGenerationResponse(**result).model_dump())
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache"},
+    )
 
 
 def _call_llm_provider(prompt: str) -> tuple[Optional[str], Optional[ProviderError]]:

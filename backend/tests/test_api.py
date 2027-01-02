@@ -3,6 +3,7 @@
 All tests run deterministically without external credentials or network access.
 """
 
+from datetime import datetime, timedelta
 import json
 
 import pytest
@@ -15,7 +16,7 @@ import pytest
 import httpx
 from fastapi.testclient import TestClient
 
-from app import app
+from app import APP_VERSION, app
 from unittest.mock import patch
 
 client = TestClient(app)
@@ -130,7 +131,17 @@ def test_health_endpoint():
     assert response.status_code == 200
     data = response.json()
     assert data["status"] == "healthy"
-    assert "timestamp" in data
+    assert data["version"] == APP_VERSION
+    assert isinstance(data["llm_configured"], bool)
+
+    timestamp = data["timestamp"]
+    assert isinstance(timestamp, str)
+    # Normalize trailing "Z" for Python 3.10 compatibility before parsing ISO 8601.
+    normalized_timestamp = f"{timestamp[:-1]}+00:00" if timestamp.endswith("Z") else timestamp
+    parsed_timestamp = datetime.fromisoformat(normalized_timestamp)
+    assert parsed_timestamp.tzinfo is not None
+    assert parsed_timestamp.utcoffset() is not None
+    assert parsed_timestamp.utcoffset() == timedelta(0)
 
 
 def test_explain_python_code_locally():

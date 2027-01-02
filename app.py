@@ -65,6 +65,7 @@ from backend.jobs import (
 )
 
 from backend.analyzer import RuleRegistry, default_registry
+from backend.analyzer.custom_rules_api import create_custom_rules_router
 
 # Load local .env file if present (does not override existing env vars)
 load_dotenv()
@@ -962,6 +963,14 @@ async def debug_code(query: CodeQuery):
         raise
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Debugging analysis failed: {exc}") from exc
+
+
+app.include_router(
+    create_custom_rules_router(
+        max_code_length=MAX_CODE_LENGTH,
+        dependencies=[Depends(enforce_rate_limit), Depends(require_api_key)],
+    )
+)
 
 
 @app.post("/api/jobs/analyze", response_model=JobResponse, status_code=202)

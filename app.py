@@ -52,6 +52,7 @@ from backend.ts_analyzer import (
     generate_typescript_tests,
 )
 
+from backend.compliance_api import create_compliance_router
 from backend.jobs import (
     JobCapacityError,
     JobExpiredError,
@@ -1009,6 +1010,19 @@ async def delete_analysis_job(job_id: str):
     if not job_manager.delete_job(job_id):
         raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
     return {"deleted": True, "job_id": job_id}
+
+
+app.include_router(
+    create_compliance_router(
+        normalize_path=_normalize_project_path,
+        max_files=MAX_PROJECT_FILES,
+        max_file_length=MAX_PROJECT_FILE_LENGTH,
+        max_total_length=MAX_PROJECT_TOTAL_LENGTH,
+        dependencies=[Depends(enforce_rate_limit), Depends(require_api_key)],
+    )
+)
+
+
 @app.post("/api/ai/analyze-project", response_model=ProjectAnalysisResponse)
 async def analyze_project_endpoint(request: ProjectAnalysisRequest):
     """Analyze a bounded set of related files, attributing findings per file."""
